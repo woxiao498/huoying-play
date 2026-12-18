@@ -1,0 +1,11864 @@
+/* Auto-generated standalone classic JS bundle for direct file:// & HTTP launch */
+(function () {
+  'use strict';
+
+  /* ===== src/engine/constants.js ===== */
+/* src/engine/constants.js */
+
+/**
+ * 《HTML火影1.0》Exact Original Engine Constants
+ * Extracted directly from Assembly-CSharp (Character, Attack, 战斗通用事件, 镜头跟随脚本).
+ */
+
+const WORLD = Object.freeze({
+  // 战斗通用事件__ctor
+  MAP_X_MIN: -15.0,
+  MAP_X_MAX: 15.0,
+  MAP_Y_MIN: -5.0,
+  MAP_Y_MAX: 1.0,
+
+  // 镜头跟随脚本__ctor & level4/6 Camera
+  CAMERA_ORTHO_SIZE: 8.0, // visible height = 16.0 Unity units
+  CAMERA_LOOKAHEAD_X: 6.0, // 前视点数值
+  CAMERA_OFFSET_Y: 3.0,    // 高度数值
+  CAMERA_WIDTH_X: 10.0,    // widthX (clamps camX to [MAP_X_MIN + 10, MAP_X_MAX - 10] = [-5, 5])
+  CAMERA_MIN_Y: 2.0,
+  CAMERA_MAX_Y: 2.0,
+  CAMERA_SMOOTH_SPEED: 6.0,
+
+  // Spawn positions (from prefabs / 战斗通用事件)
+  P1_SPAWN_X: -8.0,
+  P2_SPAWN_X: 8.0,
+  SPAWN_Y: -2.0,
+
+  ROUND_SECONDS: 60,
+  FIXED_DT: 1 / 60,
+});
+
+const CHAR_DEFAULTS = Object.freeze({
+  // Character__ctor
+  MAX_HP: 10000,
+  MAX_ENERGY: 100.0,
+  START_ULT_POINTS: 2,
+  MAX_ULT_POINTS: 4,
+  ULT_UNLOCK_POINTS: 4,
+  SUB_COOLDOWN: 15.0,
+  WAKE_INVULN_TIME: 1.8,
+  BODY_HEIGHT_STAND: 4.5, // 角色体型[0]
+  BODY_HEIGHT_AIR: 2.5,   // 角色体型[1]
+  COLLIDER_W: 2.5,        // BoxCollider2D size.x
+  COLLIDER_H: 1.2,        // BoxCollider2D size.y
+  MOVE_SPEED: 12.0,       // Effective walk X speed = 12 * 11 / 12 = 11.0 u/s
+  WALK_Y_RATIO: 0.55,     // Move() Y multiplier
+  CRIT_RATE: 10.0,        // roll <= 10 on [0..99]
+  CRIT_MULT: 1.5,
+  BASE_GRAVITY: -29.0,    // -(29.0 + 浮空保护等级 * 1.0)
+  BOUNCE_FACTOR: 0.4,     // 弹地速度 = 下落速度 * 0.4
+  DASH_DRAG_MULT: 10.0,   // 冲刺速度.x -= 冲刺阻力 * dt * 10.0
+  AIR_KB_DRAG_MULT: 0.8,  // 浮空击退阻力 * 0.8
+  STAGE_GUARD_TIME: 0.1,  // 攻击转阶段保护计时
+  CD_TICK_INTERVAL: 0.1,  // 技能冷却刷新计时
+  HITBOX_INTERVAL: 0.04,  // Attack.declineInterval
+  HITBOX_INIT_CUR: 0.03,  // Attack.curTime
+  HIT_FLASH_TIME: 0.3,    // Character_命中滤镜(0.3f)
+  SUB_DETECT_RANGE_X: 10.0,
+  SUB_DETECT_RANGE_Y: 3.2,
+  SUB_BEHIND_OFFSET: 1.5,
+  ULT_EXECUTE_HP: 2600,
+});
+
+// Deterministic PRNG (Mulberry32) so tests & replays are 100% reproducible
+function createRng(seed = 20261215) {
+  let a = seed >>> 0;
+  return {
+    state() { return a >>> 0; },
+    next() {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    },
+    rangeInt(min, maxExclusive) {
+      return min + Math.floor(this.next() * (maxExclusive - min));
+    },
+    rangeFloat(min, max) {
+      return min + this.next() * (max - min);
+    },
+    pick(arr) {
+      if (!arr || arr.length === 0) return null;
+      return arr[this.rangeInt(0, arr.length)];
+    },
+  };
+}
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function moveTowards(cur, target, maxDelta) {
+  const diff = target - cur;
+  if (Math.abs(diff) <= maxDelta) return target;
+  return cur + Math.sign(diff) * maxDelta;
+}
+
+
+  /* ===== src/engine/unity_vfx.js ===== */
+/* src/engine/unity_vfx.js */
+
+/**
+ * 《HTML火影1.0》Native Unity Multi-Layer VFX & ParticleSystem Runtime for HTML5 Canvas
+ *
+ * Directly plays exported Unity Prefab hierarchies + AnimationClips (`data/unity_vfx_scenes.json`)
+ * and Unity ParticleSystem emitters (`data/unity_particles.json`) with exact:
+ * - Per-sprite Unity `m_PixelsToUnits` & `m_Pivot`
+ * - Multi-layer `SpriteRenderer` `sortingOrder` & `Additive`/`Alpha` blend modes
+ * - `PPtrCurve` sprite swaps, `PositionCurve`, `ScaleCurve`, `EulerCurve`, `Color.a`, `m_IsActive`, `m_Enabled`
+ * - Real-time Unity `ParticleSystem` simulation (flipbook UV tiles, bursts, emission rate, gravity, fade)
+ */
+
+function evalStep(curve, t, fallback) {
+  if (!curve || curve.length === 0) return fallback;
+  let val = curve[0][1];
+  for (let i = 0; i < curve.length; i++) {
+    if (curve[i][0] <= t + 1e-4) val = curve[i][1];
+    else break;
+  }
+  return val;
+}
+
+function evalScalar(curve, t, fallback) {
+  if (!curve || curve.length === 0) return fallback;
+  if (t <= curve[0][0]) return curve[0][1];
+  const last = curve.length - 1;
+  if (t >= curve[last][0]) return curve[last][1];
+  for (let i = 0; i < last; i++) {
+    const a = curve[i];
+    const b = curve[i + 1];
+    if (t >= a[0] && t <= b[0]) {
+      const span = b[0] - a[0];
+      const u = span > 1e-6 ? (t - a[0]) / span : 0;
+      return a[1] + (b[1] - a[1]) * u;
+    }
+  }
+  return curve[last][1];
+}
+
+function evalVec2(curve, t, fallback) {
+  if (!curve || curve.length === 0) return fallback;
+  if (t <= curve[0][0]) return [curve[0][1], curve[0][2]];
+  const last = curve.length - 1;
+  if (t >= curve[last][0]) return [curve[last][1], curve[last][2]];
+  for (let i = 0; i < last; i++) {
+    const a = curve[i];
+    const b = curve[i + 1];
+    if (t >= a[0] && t <= b[0]) {
+      const span = b[0] - a[0];
+      const u = span > 1e-6 ? (t - a[0]) / span : 0;
+      return [a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+    }
+  }
+  return [curve[last][1], curve[last][2]];
+}
+
+/**
+ * Draw an exported Unity multi-layer AnimationClip scene directly onto HTML5 Canvas 2D.
+ * Returns true if at least one layer was drawn (or scene exists).
+ */
+function drawUnityScene(ctx, assets, scene, t, worldX, worldY, facing, cam, worldToScreen, ppuScreen, opts = {}) {
+  if (!scene || !scene.layers || scene.layers.length === 0) return false;
+  const atlas = assets.getAtlas(scene.atlas);
+  if (!atlas || !atlas.image || !atlas.data?.frames) return false;
+
+  const dur = scene.duration > 0 ? scene.duration : 1.0;
+  const evalT = opts.loop ? (t % dur + dur) % dur : Math.min(dur, Math.max(0, t));
+  const globalScaleX = opts.scaleX ?? 1.0;
+  const globalScaleY = opts.scaleY ?? 1.0;
+  const globalAlpha = opts.alpha ?? 1.0;
+  const orderFilter = opts.orderFilter || 'all'; // 'all' | 'behind' | 'front'
+
+  // Respect Unity SortingLayers: backdrop layers (`背景` / `底` / `滤镜层`) draw before foreground VFX (`水球`/`大海浪`/`大爆炸`/`起爆符特写`)!
+  let orderedLayers = scene.layers;
+  if (!scene._sortedByUnityLayer) {
+    const layerBucket = (p) => {
+      if (!p) return 0;
+      if (p === '背景' || p.startsWith('背景海浪')) return -20;
+      if (p.includes('背景') || p.includes('神威空间/')) return -10;
+      if (p.includes('滤镜')) return 20;
+      return 0;
+    };
+    orderedLayers = [...scene.layers].sort((a, b) => {
+      const ba = layerBucket(a.path);
+      const bb = layerBucket(b.path);
+      if (ba !== bb) return ba - bb;
+      return (a.order || 0) - (b.order || 0);
+    });
+    scene.layers = orderedLayers;
+    scene._sortedByUnityLayer = true;
+  }
+
+  for (let i = 0; i < orderedLayers.length; i++) {
+    const L = orderedLayers[i];
+    const dynOrder = L.orderC ? evalStep(L.orderC, evalT, L.order) : L.order;
+    if (orderFilter === 'behind' && dynOrder >= 0) continue;
+    if (orderFilter === 'front' && dynOrder < 0) continue;
+
+    // 1. Visibility check (m_IsActive & m_Enabled)
+    const active = L.activeC ? evalStep(L.activeC, evalT, L.baseActive ? 1 : 0) > 0.5 : L.baseActive;
+    if (!active) continue;
+    const enabled = L.enabledC ? evalStep(L.enabledC, evalT, L.baseEnabled ? 1 : 0) > 0.5 : L.baseEnabled;
+    if (!enabled) continue;
+
+    // 2. Sprite lookup
+    const sprGuid = L.sprites ? evalStep(L.sprites, evalT, L.sprite) : L.sprite;
+    if (!sprGuid) continue;
+    const rect = atlas.data.frames[sprGuid];
+    if (!rect) continue;
+
+    // 3. Opacity
+    const baseA = L.color ? L.color[3] : 1.0;
+    const a = (L.alphaC ? evalScalar(L.alphaC, evalT, baseA) : baseA) * globalAlpha;
+    if (a <= 0.015) continue;
+
+    // 4. Local transform curves
+    const pos = L.posC ? evalVec2(L.posC, evalT, L.pos) : L.pos;
+    const sc = L.scaleC ? evalVec2(L.scaleC, evalT, L.scale) : L.scale;
+    const rotZ = L.rotC ? evalScalar(L.rotC, evalT, L.rotZ) : L.rotZ;
+    const flipX = L.flipXC ? evalStep(L.flipXC, evalT, L.flipX ? 1 : 0) > 0.5 : L.flipX;
+    const flipY = L.flipYC ? evalStep(L.flipYC, evalT, L.flipY ? 1 : 0) > 0.5 : L.flipY;
+    const isAdditive = L.blendC ? evalStep(L.blendC, evalT, L.blend === 'additive' ? 1 : 0) > 0.5 : L.blend === 'additive';
+
+    if (Math.abs(sc[0]) < 1e-3 || Math.abs(sc[1]) < 1e-3) continue;
+
+    // Exact Unity world coordinates (Y-up!) -> Canvas screen coordinates (Y-down!)
+    const wx = worldX + pos[0] * facing * globalScaleX;
+    const wy = worldY + pos[1] * globalScaleY;
+    const screen = worldToScreen(wx, wy, cam);
+
+    const pxScale = ppuScreen / (rect.ppu || 100.0);
+    const dw = rect.w * pxScale;
+    const dh = rect.h * pxScale;
+    const ax = (rect.ax ?? rect.w * 0.5) * pxScale;
+    const ay = (rect.ay ?? rect.h * 0.5) * pxScale;
+
+    ctx.save();
+    ctx.translate(screen.sx, screen.sy);
+    if (facing < 0) ctx.scale(-1, 1);
+    if (rotZ) ctx.rotate((-rotZ * Math.PI) / 180);
+    ctx.scale(
+      sc[0] * globalScaleX * (flipX ? -1 : 1),
+      sc[1] * globalScaleY * (flipY ? -1 : 1),
+    );
+    ctx.globalAlpha = Math.min(1, Math.max(0, a));
+    if (isAdditive) {
+      ctx.globalCompositeOperation = 'lighter';
+    }
+    ctx.drawImage(atlas.image, rect.x, rect.y, rect.w, rect.h, -ax, -ay, dw, dh);
+    ctx.restore();
+  }
+  return true;
+}
+
+/**
+ * Real-time Unity ParticleSystem Runner for HTML5 Canvas 2D.
+ * Drives genuine Unity ParticleSystem emitters exported from Prefabs (fire waves, wind vortices, sparks, water droplets).
+ */
+class UnityParticleSystemRunner {
+  constructor() {
+    this.particles = [];
+    this.maxParticles = (typeof window !== 'undefined' && window.innerWidth <= 900) ? 160 : 280;
+    this.emitterStates = new Map(); // instanceId -> { accum, firedBursts: Set }
+  }
+
+  clear() {
+    this.particles.length = 0;
+    this.emitterStates.clear();
+  }
+
+  /**
+   * Step an active emitter group bound to an entity (character, EffectEntity, or PureVfx).
+   */
+  emitForClip(instanceKey, emitters, animTime, dt, worldX, worldY, facing, rng) {
+    if (!emitters || emitters.length === 0 || dt <= 0) return;
+
+    for (let idx = 0; idx < emitters.length; idx++) {
+      const em = emitters[idx];
+      // Check active curve
+      if (em.active && evalStep(em.active, animTime, 0) <= 0.5) continue;
+
+      const stateKey = `${instanceKey}#${idx}`;
+      let st = this.emitterStates.get(stateKey);
+      if (!st) {
+        st = { accum: 0, lastT: -1, firedBursts: new Set() };
+        this.emitterStates.set(stateKey, st);
+      }
+
+      let spawnCount = 0;
+      // Continuous rateOverTime (scaled slightly for crisp 60fps Canvas readability)
+      if (em.rate > 0) {
+        st.accum += Math.min(em.rate, 38) * dt;
+        const n = Math.floor(st.accum);
+        st.accum -= n;
+        spawnCount += n;
+      }
+
+      // Discrete bursts
+      if (em.bursts && em.bursts.length > 0) {
+        for (let b = 0; b < em.bursts.length; b++) {
+          const [bt, bc] = em.bursts[b];
+          if (!st.firedBursts.has(b) && animTime >= bt) {
+            st.firedBursts.add(b);
+            spawnCount += Math.min(bc, 12);
+          }
+        }
+      }
+
+      if (spawnCount <= 0) continue;
+
+      const ex = worldX + (em.pos?.[0] || 0) * facing;
+      const ey = worldY + (em.pos?.[1] || 0);
+      const rad = Math.min(em.radius || 0.6, 3.2);
+      const baseScale = Math.max(0.25, Math.min(3.5, ((Math.abs(em.scale?.[0] || 1) + Math.abs(em.scale?.[1] || 1)) * 0.5)));
+
+      for (let k = 0; k < spawnCount; k++) {
+        if (this.particles.length >= this.maxParticles) break;
+        const ang = (rng ? rng.next() : Math.random()) * Math.PI * 2;
+        const r = Math.sqrt(rng ? rng.next() : Math.random()) * rad;
+        const spd = Math.min(em.speed || 2.0, 14.0) * (0.55 + (rng ? rng.next() : Math.random()) * 0.7);
+        const life = Math.max(0.18, Math.min(1.6, (em.life || 0.55) * (0.75 + (rng ? rng.next() : Math.random()) * 0.45)));
+        const size = Math.max(0.45, Math.min(5.2, (em.size || 1.2) * baseScale * (0.75 + (rng ? rng.next() : Math.random()) * 0.5)));
+
+        this.particles.push({
+          x: ex + Math.cos(ang) * r,
+          y: ey + Math.sin(ang) * r * 0.6,
+          vx: Math.cos(ang) * spd * facing,
+          vy: Math.sin(ang) * spd * 0.75 + Math.abs(spd) * 0.25,
+          grav: (em.gravity || 0) * 14.0,
+          age: 0,
+          life,
+          size,
+          rot: (rng ? rng.next() : Math.random()) * Math.PI * 2,
+          vrot: ((rng ? rng.next() : Math.random()) - 0.5) * 5.0,
+          tex: em.tex || null,
+          blend: em.blend || 'normal',
+          color: em.color || [1, 0.7, 0.3, 1],
+          tilesX: em.tilesX || 1,
+          tilesY: em.tilesY || 1,
+          order: em.order || 5,
+        });
+      }
+    }
+  }
+
+  pruneStale(activeKeys) {
+    for (const k of this.emitterStates.keys()) {
+      const base = k.split('#')[0];
+      if (!activeKeys.has(base)) this.emitterStates.delete(k);
+    }
+  }
+
+  update(dt) {
+    if (dt <= 0) return;
+    let write = 0;
+    for (let i = 0; i < this.particles.length; i++) {
+      const p = this.particles[i];
+      p.age += dt;
+      if (p.age >= p.life) continue;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy -= p.grav * dt;
+      p.vx *= Math.max(0, 1 - 1.5 * dt);
+      p.rot += p.vrot * dt;
+      this.particles[write++] = p;
+    }
+    this.particles.length = write;
+  }
+
+  render(ctx, assets, cam, worldToScreen, ppuScreen) {
+    if (this.particles.length === 0) return;
+    for (let i = 0; i < this.particles.length; i++) {
+      const p = this.particles[i];
+      const u = p.age / p.life;
+      const fade = u < 0.15 ? u / 0.15 : u > 0.6 ? (1 - u) / 0.4 : 1.0;
+      const alpha = Math.max(0, Math.min(1, fade * (p.color[3] ?? 1) * 0.82));
+      if (alpha <= 0.02) continue;
+
+      const screen = worldToScreen(p.x, p.y, cam);
+      const szPx = p.size * ppuScreen * (0.75 + u * 0.45);
+      const img = p.tex ? assets.getImage(p.tex) : null;
+
+      ctx.save();
+      ctx.translate(screen.sx, screen.sy);
+      ctx.rotate(p.rot);
+      ctx.globalAlpha = alpha;
+      if (p.blend === 'additive') ctx.globalCompositeOperation = 'lighter';
+
+      if (img) {
+        let tx = p.tilesX || 1;
+        let ty = p.tilesY || 1;
+        // Auto-slice un-configured vertical/horizontal flipbook strips so strips never draw squished!
+        if (tx === 1 && ty === 1 && img.width > 0 && img.height > 0) {
+          if (img.height / img.width >= 3.0) {
+            ty = Math.max(2, Math.round(img.height / img.width));
+          } else if (img.width / img.height >= 3.0) {
+            tx = Math.max(2, Math.round(img.width / img.height));
+          }
+        }
+        if (tx > 1 || ty > 1) {
+          const total = tx * ty;
+          const fi = Math.min(total - 1, Math.floor(u * total));
+          const cx = fi % tx;
+          const cy = Math.floor(fi / tx);
+          const cw = img.width / tx;
+          const ch = img.height / ty;
+          ctx.drawImage(img, cx * cw, cy * ch, cw, ch, -szPx * 0.5, -szPx * 0.5, szPx, szPx);
+        } else {
+          ctx.drawImage(img, -szPx * 0.5, -szPx * 0.5, szPx, szPx);
+        }
+      } else {
+        const r = Math.round((p.color[0] ?? 1) * 255);
+        const g = Math.round((p.color[1] ?? 0.6) * 255);
+        const b = Math.round((p.color[2] ?? 0.2) * 255);
+        const grad = ctx.createRadialGradient(0, 0, 1, 0, 0, szPx * 0.5);
+        grad.addColorStop(0, `rgba(${r},${g},${b},0.9)`);
+        grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, szPx * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+}
+
+
+  /* ===== src/engine/attack.js ===== */
+/* src/engine/attack.js */
+
+/**
+ * 《HTML火影1.0》Exact Attack Hitbox (`攻击框` + `抓取框`) & EffectEntity (`攻击特效脚本`)
+ * Core battle logic module
+ */
+
+function resolveExtraDamageBonus(owner, orbType) {
+  if (!owner) return 0;
+  switch (orbType) {
+    case '普攻': return owner.atkBonus + owner.dmgBonus;
+    case '一技能': return owner.s1Bonus + owner.dmgBonus;
+    case '二技能': return owner.s2Bonus + owner.dmgBonus;
+    case '组合技': return owner.s2Bonus + owner.s1Bonus + owner.dmgBonus;
+    case '奥义': return owner.ultBonus + owner.dmgBonus;
+    case '秘卷': return owner.scrollBonus + owner.dmgBonus;
+    case '通灵': return owner.summonBonus + owner.dmgBonus;
+    default: return owner.dmgBonus;
+  }
+}
+
+class HitboxEntity {
+  constructor(spec) {
+    this.kind = spec.kind || 'attack'; // 'attack' (攻击框) | 'grab' (抓取框)
+    this.owner = spec.owner;           // CharacterEntity
+    this.ownerVfx = spec.ownerVfx || null; // EffectEntity | null
+    this.team = spec.team || spec.owner.team;
+
+    this.x = spec.x;
+    this.y = spec.y;
+    this.w = spec.w;
+    this.h = spec.h;
+    this.followType = spec.followType || '不跟随'; // '跟随底座' | '不跟随' | '不跟随底座'
+    this.offsetX = this.ownerVfx ? this.x - this.ownerVfx.x : this.x - this.owner.baseX;
+    this.offsetY = this.ownerVfx ? this.y - this.ownerVfx.y : this.y - this.owner.baseY;
+    this.isFollowOwnerBox = this.followType === '跟随底座' && !this.ownerVfx; // 是否随身框
+
+    this.airMin = spec.airRange ? spec.airRange[0] : 0;
+    this.airMax = spec.airRange ? spec.airRange[1] : 6.0;
+    this.duration = spec.duration ?? 0.15;
+    this.elapsed = 0;
+
+    // Multi-hit timer: starts at 0.03s, fires every 0.04s (first check at 0.01s)
+    this.curTime = CHAR_DEFAULTS.HITBOX_INIT_CUR;
+    this.declineInterval = CHAR_DEFAULTS.HITBOX_INTERVAL;
+    this.hitTargets = new Set(); // mirrors allEnemys.Remove(enemy) per hit
+
+    this.dmg = spec.dmg ?? 100;
+    this.power = spec.power ?? 0; // 攻击强度
+    this.orbType = spec.orbType || '普攻';
+    this.extraBonus = resolveExtraDamageBonus(this.owner, this.orbType);
+    this.label = spec.label || '';
+
+    // 4-state reaction table
+    this.vsAir = spec.vsAir || { eff: '击飞', param: 5, anim: '空中受击1' };
+    this.vsStand = spec.vsStand || { eff: '僵直', param: 0.5, anim: '地面受击1' };
+    this.vsGround = spec.vsGround || { eff: '暂无', param: 0, anim: '受击动作' };
+    this.vsGrab = spec.vsGrab || { eff: '暂无', param: 0, anim: '受击动作' };
+
+    // Grab-specific fields
+    this.canGrabGround = Boolean(spec.canGrabGround);
+    this.grabTag = spec.grabTag || '暂无';
+    this.grabEff = spec.grabEff || '暂无'; // '原地抓取' | '固定抓取' | '跟随抓取'
+    this.grabHeight = spec.grabHeight ?? 0;
+    this.grabAnim = spec.grabAnim || '抓取受击1';
+    this.grabTime = spec.grabTime ?? 1.5;
+    this.breakGrabTag = spec.breakGrabTag || '';
+    this.grabOffsetX = spec.grabOffsetX ?? 0;
+
+    // Knockback & Adsorb
+    const baseDir = this.ownerVfx ? this.ownerVfx.facing : this.owner.facing;
+    this.kbEff = spec.kbEff || '暂无';
+    this.kbPower = spec.kbPower ?? this.power;
+    this.kbDir = (spec.kbDir ?? 1) * baseDir;
+    this.kbSpd = spec.kbSpd ?? 0;
+    this.kbDrag = spec.kbDrag ?? 10;
+
+    this.pullEff = spec.pullEff || '暂无';
+    this.pullX = spec.pullX ?? 0;
+    this.pullTime = spec.pullTime ?? 0;
+    this.pullSpd = spec.pullSpd ?? 0;
+
+    // Feedback
+    this.hitstop = spec.hitstop ?? 0;
+    this.selfHitstop = spec.selfHitstop ?? 0;
+    this.shakeType = spec.shakeType || '暂无';
+    this.shakeParam = spec.shakeParam ?? 0;
+    this.hitSfx = spec.hitSfx || null;
+    this.hitVfxType = spec.hitVfxType || '暂无';
+    this.hitVfxParam = spec.hitVfxParam ?? 1;
+    this.hitFilter = spec.hitFilter || '暂无';
+    this.hitCallback = spec.hitCallback || '暂无';
+    this.grabCallback = spec.grabCallback || '暂无';
+
+    this.alive = true;
+  }
+
+  update(dt, world) {
+    if (!this.alive) return;
+
+    // Attacker-hit cancel (是否随身框)
+    if (this.isFollowOwnerBox && this.owner && this.owner.hitState !== '无') {
+      this.alive = false;
+      return;
+    }
+
+    // Update position if following owner or effect
+    if (this.followType === '跟随底座') {
+      if (this.ownerVfx) {
+        if (!this.ownerVfx.alive) {
+          this.alive = false;
+          return;
+        }
+        this.x = this.ownerVfx.x + this.offsetX;
+        this.y = this.ownerVfx.y + this.offsetY;
+      } else if (this.owner) {
+        this.x = this.owner.baseX + this.offsetX;
+        this.y = this.owner.baseY + this.offsetY;
+      }
+    }
+
+    this.elapsed += dt;
+    this.curTime += dt;
+    if (this.curTime >= this.declineInterval) {
+      this.curTime = 0.0;
+      this._checkOverlaps(world);
+    }
+
+    if (this.elapsed >= this.duration) {
+      this.alive = false;
+    }
+  }
+
+  _checkOverlaps(world) {
+    for (const enemy of world.characters) {
+      if (enemy.isDead || enemy.team === this.team || enemy.isInvuln) continue;
+
+      // 2.5D ground-plane AABB overlap
+      const overlapXY =
+        Math.abs(this.x - enemy.baseX) <= (this.w + enemy.colliderW) * 0.5 &&
+        Math.abs(this.y - enemy.baseY) <= (this.h + enemy.colliderH) * 0.5;
+
+      if (!overlapXY) {
+        // Mirror OnTriggerExit2D: leaving collider allows re-entry hit
+        this.hitTargets.delete(enemy);
+        continue;
+      }
+      if (this.hitTargets.has(enemy)) continue;
+
+      // Exact vertical height check module §6.3)
+      const bodyH =
+        enemy.hitState === '浮空' || enemy.hitState === '躺地'
+          ? enemy.bodyHeights[1]
+          : enemy.bodyHeights[0];
+      const v1 = enemy.airHeight;
+      const v0 = enemy.airHeight + bodyH;
+      const minH = this.airMin;
+      const maxH = this.airMax;
+      const heightHit =
+        (maxH >= v0 && minH <= v1) ||
+        (maxH >= v1 && minH <= v1) ||
+        (maxH >= v0 && minH <= v0);
+
+      if (!heightHit) continue;
+
+      if (this.kind === 'grab') {
+        this._resolveGrabBox(enemy, world);
+      } else {
+        this._resolveAttackBox(enemy, world);
+      }
+    }
+  }
+
+  _resolveAttackBox(enemy, world) {
+    const hs = enemy.hitState;
+    if (((hs === '无' || hs === '僵直') && enemy.airHeight > 0.1) || hs === '浮空') {
+      this._applyGeneralEffect(enemy, this.vsAir.eff, this.vsAir.param, this.vsAir.anim, this.power, world);
+    } else if (hs === '无' || hs === '僵直') {
+      this._applyGeneralEffect(enemy, this.vsStand.eff, this.vsStand.param, this.vsStand.anim, this.power, world);
+    } else if (hs === '躺地') {
+      this._applyGeneralEffect(enemy, this.vsGround.eff, this.vsGround.param, this.vsGround.anim, this.power, world);
+    } else if (hs === '抓取') {
+      if (this.breakGrabTag && enemy.grabTag === this.breakGrabTag) {
+        // Hardcoded power=2 on matching 破抓标志!
+        this._applyGeneralEffect(enemy, this.vsGrab.eff, this.vsGrab.param, this.vsGrab.anim, 2, world);
+      } else {
+        this._applyDamageOnly(enemy, world);
+      }
+    }
+  }
+
+  _resolveGrabBox(enemy, world) {
+    const hs = enemy.hitState;
+    if (hs === '无' || hs === '浮空' || hs === '僵直') {
+      this._applyGrabEffect(enemy, this.grabEff, this.grabHeight, this.grabAnim, world);
+    } else if (hs === '躺地' && this.canGrabGround) {
+      this._applyGrabEffect(enemy, this.grabEff, this.grabHeight, this.grabAnim, world);
+    } else if (hs === '抓取') {
+      if (this.breakGrabTag && enemy.grabTag === this.breakGrabTag) {
+        this._applyGrabEffect(enemy, this.grabEff, this.grabHeight, this.grabAnim, world);
+      } else {
+        this._applyDamageOnly(enemy, world);
+      }
+    }
+  }
+
+  _awardUltOrb() {
+    const o = this.owner;
+    if (!o) return;
+    if (this.orbType === '一技能') {
+      if (!o.s1Hit) {
+        o.s1Hit = true;
+        if (o.ultPoints < o.maxUltPoints) o.ultPoints += 1;
+      }
+    } else if (this.orbType === '二技能') {
+      if (!o.s2Hit) {
+        o.s2Hit = true;
+        if (o.ultPoints < o.maxUltPoints) o.ultPoints += 1;
+      }
+    } else if (this.orbType === '组合技') {
+      if (!o.s1Hit) {
+        o.s1Hit = true;
+        if (o.ultPoints < o.maxUltPoints) o.ultPoints += 1;
+      } else if (!o.s2Hit) {
+        o.s2Hit = true;
+        if (o.ultPoints < o.maxUltPoints) o.ultPoints += 1;
+      }
+    }
+  }
+
+  _runPreHit(enemy, world, applySelfHitstop = true) {
+    enemy.applyDamage(
+      this.dmg,
+      this.owner.critRate,
+      this.owner.critMult,
+      this.extraBonus,
+      this.orbType === '奥义',
+      this.owner,
+      world,
+    );
+    this._awardUltOrb();
+    if (applySelfHitstop && this.selfHitstop > 0) {
+      this.owner.applySelfHitstop(this.selfHitstop);
+    }
+    world.onHitCombo(this.owner, enemy);
+    if (this.shakeType && this.shakeType !== '暂无') {
+      world.triggerScreenShake(this.shakeType, this.shakeParam);
+    }
+    if (this.hitFilter && this.hitFilter !== '暂无') {
+      enemy.applyHitFlash(this.hitFilter);
+    }
+    if (this.hitSfx) {
+      world.playSfx(this.hitSfx);
+    } else {
+      world.playHitSfxByVfx(this.hitVfxType, this.power);
+    }
+    if (this.hitCallback && this.hitCallback !== '暂无') {
+      if (this.hitCallback === '清除霸体') {
+        enemy.endSuperArmor();
+        world.showSubtitle('霸体已驱散！', 1.2);
+      } else if (this.ownerVfx?.onHitCallback) {
+        this.ownerVfx.onHitCallback(this.hitCallback, this.owner, enemy, world);
+      } else if (this.owner?.kit?.onHitCallback) {
+        this.owner.kit.onHitCallback(this.owner, this.hitCallback, enemy, world);
+      }
+    }
+  }
+
+  _spawnHitVfx(enemy, world) {
+    if (!this.hitVfxType || this.hitVfxType === '暂无') return;
+    const isLow = enemy.hitState === '浮空' || enemy.hitState === '躺地';
+    const baseY = enemy.bodyY + (isLow ? 0.5 : 2.5);
+    world.spawnHitSpark(this.hitVfxType, this.hitVfxParam, enemy.baseX, baseY, this.kbDir);
+  }
+
+  _applyGeneralEffect(enemy, eff, param, anim, power, world) {
+    if (!eff || eff === '暂无') return;
+    if (eff === '纯吸附') {
+      enemy.applyAdsorb(this.kbPower, this.pullEff, this.x + this.pullX, this.y, this.pullTime, this.pullSpd);
+      this.hitTargets.add(enemy);
+      return;
+    }
+    if (eff === '检测') {
+      if (this.hitCallback && this.hitCallback !== '暂无') {
+        if (this.ownerVfx?.onHitCallback) this.ownerVfx.onHitCallback(this.hitCallback, this.owner, enemy, world);
+        else if (this.owner?.kit?.onHitCallback) this.owner.kit.onHitCallback(this.owner, this.hitCallback, enemy, world);
+      }
+      this.hitTargets.add(enemy);
+      return;
+    }
+
+    this._runPreHit(enemy, world, true);
+
+    if (eff === '纯伤害') {
+      this.hitTargets.add(enemy);
+      return;
+    }
+
+    if (eff === '击飞') {
+      if (this.hitstop > 0) enemy.applyHitstop(this.hitstop);
+      enemy.launch(power, param, anim);
+    } else if (eff === '击落') {
+      if (this.hitstop > 0) enemy.applyHitstop(this.hitstop);
+      enemy.slamDown(power, param, anim);
+    } else if (eff === '僵直') {
+      if (this.hitstop > 0) enemy.applyHitstop(this.hitstop);
+      enemy.applyHitstun(power, Math.max(0.05, param - this.hitstop), anim);
+    } else if (eff === '触地') {
+      if (enemy.hitState === '躺地') {
+        if (this.hitstop > 0) enemy.applyHitstop(this.hitstop);
+        if (enemy.canStandUp) enemy.applyHitstun(power, Math.max(0.05, param - this.hitstop), anim);
+      }
+    } else if (eff === '浮空') {
+      if (this.hitstop > 0) enemy.applyHitstop(this.hitstop);
+      enemy.floatTo(power, param, anim);
+    }
+
+    // Common post-step
+    enemy.applyAdsorb(this.kbPower, this.pullEff, this.x + this.pullX, this.y, this.pullTime, this.pullSpd);
+    enemy.applyKnockback(this.kbEff, this.kbPower, this.kbDir, this.kbSpd, this.kbDrag);
+    this._spawnHitVfx(enemy, world);
+    enemy.onHitBlockedAndCallback(world);
+    this.hitTargets.add(enemy);
+  }
+
+  _applyGrabEffect(enemy, eff, height, anim, world) {
+    if (!eff || eff === '暂无') return;
+    this._runPreHit(enemy, world, false);
+
+    if (this.grabCallback && this.grabCallback !== '暂无' && enemy.armorLevel <= 2) {
+      if (this.ownerVfx?.onGrabCallback) {
+        this.ownerVfx.onGrabCallback(this.grabCallback, this.owner, enemy, world);
+      } else if (this.owner?.kit?.onGrabCallback) {
+        this.owner.kit.onGrabCallback(this.owner, this.grabCallback, enemy, world);
+      }
+    }
+
+    if (eff === '原地抓取') {
+      enemy.grabFixed(height, anim, this.grabTime, this.grabTag, this.kbDir);
+      enemy.applyKnockback(this.kbEff, this.kbPower, this.kbDir, this.kbSpd, this.kbDrag);
+    } else if (eff === '固定抓取') {
+      if (this.kbEff !== '水平击退') {
+        enemy.applyKnockback('停止', this.kbPower, this.kbDir, this.kbSpd, this.kbDrag);
+      } else {
+        enemy.applyKnockback('水平击退', this.kbPower, this.kbDir, this.kbSpd, this.kbDrag);
+      }
+      if (enemy.armorLevel <= 2) {
+        enemy.baseX = clamp(this.x + this.grabOffsetX, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+        enemy.baseY = clamp(this.y, WORLD.MAP_Y_MIN, WORLD.MAP_Y_MAX);
+        enemy.grabFixed(height, anim, this.grabTime, this.grabTag, this.kbDir);
+      }
+    } else if (eff === '跟随抓取') {
+      if (enemy.armorLevel <= 2) {
+        enemy.grabFollow(
+          this.owner,
+          this.ownerVfx,
+          anim,
+          this.grabTime,
+          this.grabTag,
+          this.kbDir,
+          this.grabOffsetX,
+          height,
+        );
+      }
+    }
+
+    this._spawnHitVfx(enemy, world);
+    enemy.onHitBlockedAndCallback(world);
+    this.hitTargets.add(enemy);
+  }
+
+  _applyDamageOnly(enemy, world) {
+    this._runPreHit(enemy, world, false);
+    this._spawnHitVfx(enemy, world);
+    this.hitTargets.add(enemy);
+  }
+}
+
+/**
+ * Attack VFX Entity (port of `攻击特效脚本`: projectiles, clones, summons, scroll effects)
+ */
+class EffectEntity {
+  constructor(opts) {
+    this.id = opts.id || `fx_${Math.random().toString(36).slice(2, 8)}`;
+    this.owner = opts.owner;
+    this.team = opts.team || opts.owner.team;
+    this.x = opts.x;
+    this.y = opts.y;
+    this.zOffset = opts.zOffset || 0;
+    this.facing = opts.facing ?? opts.owner.facing;
+    this.scaleX = opts.scaleX ?? 1.0;
+    this.scaleY = opts.scaleY ?? 1.0;
+
+    this.animName = opts.animName; // logical Unity clip name
+    this.atlasId = opts.atlasId || 'extra'; // 'extra' | 'shared' | 'white_mask' | 'edo_tobirama' | 'taka_sasuke' | 'procedural'
+    this.spriteAnimKey = opts.spriteAnimKey || null;
+    this.unitySceneKey = opts.unitySceneKey || null; // exact Unity multi-layer scene key in unity_vfx_scenes.json!
+    this.proceduralType = opts.proceduralType || null; // fallback if no Unity scene
+
+    this.timeline = opts.timeline || null; // { duration, events: [{t, fn, int, str}] }
+    this.duration = opts.duration ?? (this.timeline ? this.timeline.duration : 1.0);
+    this.animTime = 0;
+    this.firedEventIdx = 0;
+
+    // Movement state (攻击特效脚本)
+    this.clampBounds = Boolean(opts.clampBounds);
+    this.clampMargin = 0.0;
+    this.isProjectile = false;
+    this.stopMove = true;
+    this.moveDist = 0;
+    this.moveSpeed = 0;
+    this.startX = this.x;
+
+    // Callbacks (bound per kit/scroll/summon)
+    this.onEvent = opts.onEvent || null;
+    this.onUpdate = opts.onUpdate || null;
+    this.onHitCallback = opts.onHitCallback || null;
+    this.onGrabCallback = opts.onGrabCallback || null;
+
+    this.state = opts.state || {};
+    this.alive = true;
+  }
+
+  moveHorizontal(dist, speed) {
+    this.moveDist = dist;
+    this.moveSpeed = speed;
+    this.startX = this.x;
+    this.stopMove = false;
+  }
+
+  stopMoving() {
+    this.stopMove = true;
+  }
+
+  teleportX(dist) {
+    this.x += this.facing * dist;
+  }
+
+  clampOnce(margin = 0) {
+    if (
+      (this.x <= WORLD.MAP_X_MIN - margin && this.facing === -1) ||
+      (this.x >= WORLD.MAP_X_MAX + margin && this.facing === 1)
+    ) {
+      this.stopMove = true;
+    }
+    this.x = clamp(this.x, WORLD.MAP_X_MIN - margin, WORLD.MAP_X_MAX + margin);
+    this.y = clamp(this.y, WORLD.MAP_Y_MIN, WORLD.MAP_Y_MAX);
+  }
+
+  switchStage(newAnimName, startFrame = 0, newTimeline = null, newSpriteKey = null, newUnitySceneKey = null) {
+    this.animName = newAnimName;
+    if (newTimeline) {
+      this.timeline = newTimeline;
+      this.duration = newTimeline.duration || this.duration;
+    }
+    if (newSpriteKey !== null) this.spriteAnimKey = newSpriteKey;
+    if (newUnitySceneKey !== null) this.unitySceneKey = newUnitySceneKey;
+    const fps = this.timeline?.sampleRate || 30;
+    const t0 = startFrame > 0 ? Math.min(this.duration * 0.95, startFrame / fps) : 0;
+    this.animTime = t0;
+    this.firedEventIdx = 0;
+    if (this.timeline?.events && t0 > 0) {
+      while (this.firedEventIdx < this.timeline.events.length && this.timeline.events[this.firedEventIdx].t < t0) {
+        this.firedEventIdx += 1;
+      }
+    }
+  }
+
+  update(dt, world) {
+    if (!this.alive) return;
+
+    // 1. Continuous boundary clamp
+    if (this.clampBounds) {
+      if (
+        (this.x <= WORLD.MAP_X_MIN - this.clampMargin && this.facing === -1) ||
+        (this.x >= WORLD.MAP_X_MAX + this.clampMargin && this.facing === 1)
+      ) {
+        this.stopMove = true;
+        this.x = clamp(this.x, WORLD.MAP_X_MIN - this.clampMargin, WORLD.MAP_X_MAX + this.clampMargin);
+        this.y = clamp(this.y, WORLD.MAP_Y_MIN, WORLD.MAP_Y_MAX);
+      }
+    }
+
+    // 2. Horizontal movement
+    if (!this.stopMove) {
+      this.x += this.moveSpeed * this.facing * dt;
+      if (Math.abs(this.x - this.startX) >= this.moveDist) {
+        this.stopMove = true;
+      }
+    }
+
+    // 3. Custom update (e.g., Taka Sasuke homing lightning ball, Eight Flames homing)
+    if (this.onUpdate) this.onUpdate(this, dt, world);
+
+    // 4. Advance clip & fire B动画事件
+    this.animTime += dt;
+    if (this.timeline?.events) {
+      const startAnim = this.animName;
+      while (this.firedEventIdx < this.timeline.events.length) {
+        const ev = this.timeline.events[this.firedEventIdx];
+        if (ev.t <= this.animTime + 1e-5) {
+          this.firedEventIdx += 1;
+          if (ev.fn === '对象池销毁') {
+            this.alive = false;
+            return;
+          }
+          if (ev.fn === 'B动画事件' && this.onEvent) {
+            this.onEvent(this, this.animName, ev.int || 0, world);
+            if (!this.alive || this.animName !== startAnim) return;
+          }
+        } else {
+          break;
+        }
+      }
+    }
+
+    if (this.animTime >= this.duration) {
+      this.alive = false;
+    }
+  }
+}
+
+
+  /* ===== src/engine/scrolls_summons.js ===== */
+/* src/engine/scrolls_summons.js */
+
+/**
+ * 《HTML火影1.0》Exact Scrolls (`秘卷`) & Summons (`通灵`)
+ * Core battle logic module
+ */
+
+const SCROLL_META = Object.freeze({
+  霸体: { id: 'super_armor', name: '霸体', cd: 30.0, icon: 'assets/ui/icon_scroll_armor.webp', desc: 'CD 30s · 4.8秒霸体(免疫非抓取受击)' },
+  散: { id: 'dispel', name: '解术·散', cd: 23.0, icon: 'assets/ui/icon_scroll_dispel.webp', desc: 'CD 23s · 2段300伤，命中直接清除敌方霸体' },
+  八连臭火: { id: 'eight_flames', name: '火遁·八连火', cd: 20.0, icon: 'assets/ui/icon_scroll_fire8.webp', desc: 'CD 20s · 向前方中距离连续召唤4道火柱轰炸（无全屏追踪）' },
+  反: { id: 'uchiha_reflect', name: '宇智波反弹', cd: 25.0, icon: 'assets/ui/icon_wm_reflect.webp', desc: '白面具专属 · CD 25s(弹反18s)，50%免伤3级防反+瞬移反打' },
+});
+
+const SUMMON_META = Object.freeze({
+  熊猫: { id: 'panda', name: '熊猫', cd: 35.0, icon: 'assets/ui/icon_summon_panda.webp', desc: 'CD 35s · 登场4秒霸体 + 泰山压顶300伤高浮空' },
+  贝壳: { id: 'clam', name: '蜃(贝壳)', cd: 35.0, icon: 'assets/ui/icon_summon_clam.webp', desc: 'CD 35s · 5秒移速+30% + 持续冲击80x多段浮空' },
+  大象: { id: 'baku', name: '梦貘(大象)', cd: 35.0, icon: 'assets/ui/icon_summon_baku.webp', desc: 'CD 35s · 6秒移速+20% + 全场大范围吸附连击' },
+});
+
+function castScrollEffect(ch, scrollKey, world) {
+  const dir = ch.facing;
+
+  // 1. 霸体 (CD 30s, Super Armor 4.8s)
+  if (scrollKey === '霸体') {
+    ch.setCooldown('秘卷', 30.0);
+    ch.applySuperArmor(4.8);
+    world.playSfx('assets/audio/scroll_armor.mp3');
+    world.spawnPureVfx('scroll_super_armor', ch.baseX, ch.baseY, dir, {
+      atlasId: 'shared',
+      animKey: 'scroll_super_armor',
+      unitySceneKey: 'armor:霸体',
+      duration: 4.8,
+      followChar: ch,
+      scale: 1.0,
+    });
+    world.showSubtitle('霸体！', 1.2);
+    return true;
+  }
+
+  // 2. 散 (CD 23s, 2 hits of 300 dmg, power 2, clears super armor!)
+  if (scrollKey === '散') {
+    ch.setCooldown('秘卷', 23.0);
+    world.playSfx('assets/audio/scroll_dispel.mp3');
+    const tl = world.getVfxTimeline('散:散') || {
+      duration: 1.0,
+      events: [
+        { t: 0.15, fn: 'B动画事件', int: 2 },
+        { t: 0.35, fn: 'B动画事件', int: 4 },
+      ],
+    };
+    world.spawnEffect({
+      owner: ch,
+      x: ch.baseX,
+      y: ch.baseY,
+      facing: dir,
+      animName: '散',
+      atlasId: 'shared',
+      spriteAnimKey: 'scroll_dispel',
+      unitySceneKey: 'dispel:散',
+      scaleX: 1.0,
+      scaleY: 1.0,
+      timeline: tl,
+      onEvent(fx, _anim, frame, w) {
+        if (frame === 1 || frame === 2 || frame === 3) {
+          w.spawnAttackBox({
+            owner: ch,
+            ownerVfx: fx,
+            x: fx.x,
+            y: fx.y,
+            w: 12.0,
+            h: 6.5,
+            followType: '跟随底座',
+            label: '散',
+            airRange: [0, 6.0],
+            duration: 0.2,
+            dmg: 300,
+            power: 2,
+            orbType: '秘卷',
+            vsAir: { eff: '击飞', param: 8.0, anim: '空中受击1' },
+            vsStand: { eff: '僵直', param: 1.0, anim: '地面受击2' },
+            vsGround: { eff: '触地', param: 1.0, anim: '地面受击2' },
+            kbEff: '水平击退',
+            kbPower: 2,
+            kbDir: 1,
+            kbSpd: 15.0,
+            kbDrag: 15.0,
+            shakeType: '单次',
+            shakeParam: 1,
+            hitCallback: '清除霸体',
+          });
+        } else if (frame === 4) {
+          w.spawnAttackBox({
+            owner: ch,
+            ownerVfx: fx,
+            x: fx.x,
+            y: fx.y,
+            w: 16.8,
+            h: 8.0,
+            followType: '跟随底座',
+            label: '散',
+            airRange: [0, 6.3],
+            duration: 0.25,
+            dmg: 300,
+            power: 2,
+            orbType: '秘卷',
+            vsAir: { eff: '击飞', param: 10.0, anim: '空中受击1' },
+            vsStand: { eff: '僵直', param: 1.1, anim: '地面受击1' },
+            vsGround: { eff: '触地', param: 1.1, anim: '地面受击2' },
+            kbEff: '水平击退',
+            kbPower: 2,
+            kbDir: 1,
+            kbSpd: 25.0,
+            kbDrag: 15.0,
+            shakeType: '单次',
+            shakeParam: 2,
+            hitCallback: '清除霸体',
+          });
+        }
+      },
+    });
+    return true;
+  }
+
+  // 3. 八连臭火 / 八连火 (Nerfed: CD 20s, 4 fixed mid-range forward flame pillars — NO full-screen tracking!)
+  if (scrollKey === '八连臭火' || scrollKey === '八连火') {
+    ch.setCooldown('秘卷', 20.0);
+    world.playSfx('assets/audio/scroll_fire.mp3');
+    const tl = {
+      duration: 1.25,
+      events: [
+        { t: 0.056, fn: 'B动画事件', int: 1 },
+        { t: 0.222, fn: 'B动画事件', int: 2 },
+        { t: 0.444, fn: 'B动画事件', int: 2 },
+        { t: 0.667, fn: 'B动画事件', int: 2 },
+        { t: 0.889, fn: 'B动画事件', int: 2 },
+      ],
+    };
+    const subTl = world.getVfxTimeline('八连臭火:八连臭火攻击') || {
+      duration: 1.056,
+      events: [
+        { t: 0.056, fn: 'B动画事件', int: 1 },
+        { t: 0.611, fn: 'B动画事件', int: 2 },
+        { t: 0.722, fn: 'B动画事件', int: 3 },
+        { t: 0.833, fn: 'B动画事件', int: 4 },
+      ],
+    };
+    const castX = ch.baseX;
+    const castY = ch.baseY;
+    const yPattern = [0, 0.35, -0.35, 0];
+    world.spawnEffect({
+      owner: ch,
+      x: castX + 1.5 * dir,
+      y: castY,
+      facing: dir,
+      animName: '八连臭火',
+      atlasId: 'shared',
+      spriteAnimKey: 'scroll_eight_flames',
+      unitySceneKey: 'fire8:八连臭火',
+      scaleX: 1.0,
+      scaleY: 1.0,
+      timeline: tl,
+      state: { spawnCount: 0 },
+      onEvent(fx, _anim, frame, w) {
+        if (frame === 2 && fx.state.spawnCount < 4) {
+          const idx = fx.state.spawnCount;
+          fx.state.spawnCount += 1;
+          // Fixed mid-range forward line along caster's Y-axis (max ~12.4u reach, ZERO full-screen homing!)
+          const initX = clamp(castX + (2.8 + idx * 2.5) * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+          const initY = clamp(castY + (yPattern[idx] || 0), WORLD.MAP_Y_MIN, WORLD.MAP_Y_MAX);
+          w.spawnEffect({
+            owner: ch,
+            x: initX,
+            y: initY,
+            facing: dir,
+            animName: '八连臭火攻击',
+            atlasId: 'shared',
+            spriteAnimKey: 'scroll_eight_flames',
+            unitySceneKey: 'fire8:八连臭火攻击',
+            scaleX: 0.9,
+            scaleY: 0.9,
+            timeline: subTl,
+            state: {},
+            onEvent(pfx, _a, pframe, ww) {
+              if (pframe === 2 || pframe === 3 || pframe === 4) {
+                ww.spawnPureVfx('fire_pit', pfx.x, pfx.y, dir, { duration: 0.8, scale: 0.78 });
+                ww.spawnAttackBox({
+                  owner: ch,
+                  ownerVfx: pfx,
+                  x: pfx.x,
+                  y: pfx.y,
+                  w: 4.8,
+                  h: 1.85,
+                  followType: '不跟随',
+                  label: '秘卷',
+                  airRange: [0, 7.0],
+                  duration: 0.16,
+                  dmg: pframe === 4 ? 105 : 75,
+                  power: 1,
+                  orbType: '秘卷',
+                  vsAir: { eff: '击飞', param: pframe === 4 ? 10.5 : 5.5, anim: '空中受击1' },
+                  vsStand: { eff: '击飞', param: pframe === 4 ? 11.0 : 7.0, anim: '空中受击1' },
+                  vsGround: { eff: '击飞', param: pframe === 4 ? 11.0 : 7.0, anim: '空中受击1' },
+                  kbEff: '水平击退',
+                  kbPower: 1,
+                  kbDir: 1,
+                  kbSpd: 9.0,
+                  kbDrag: 10.0,
+                  hitstop: pframe === 4 ? 0.06 : 0,
+                  shakeType: '单次',
+                  shakeParam: pframe === 4 ? 2 : 1,
+                  hitVfxType: '属性',
+                  hitVfxParam: 1,
+                  hitFilter: '闪红',
+                });
+              }
+            },
+          });
+        }
+      },
+    });
+    return true;
+  }
+
+  return false;
+}
+
+function castSummonEffect(ch, summonKey, world) {
+  const dir = ch.facing;
+  world.playSfx('assets/audio/summon_smoke.mp3', 'sfx');
+  // Always spawn summon seal on the ground at exact Unity scale
+  world.spawnPureVfx('fx_summon_seal', ch.baseX + 3.0 * dir, ch.baseY, dir, {
+    atlasId: 'extra',
+    animKey: 'fx_summon_seal',
+    unitySceneKey: 'seal:通灵印',
+    duration: 1.0,
+    scale: 1.0,
+  });
+
+  // 1. 熊猫
+  if (summonKey === '熊猫') {
+    const isNewYear = false;
+    ch.setCooldown('通灵', isNewYear ? 40.0 : 35.0);
+    ch.applySuperArmor(4.0);
+    if (isNewYear) {
+      ch.applyCritBuff(15.0, 10.0);
+      world.showSubtitle('通灵 · 熊猫护体！', 1.4);
+    } else {
+      world.showSubtitle('通灵之术 · 熊猫！', 1.4);
+    }
+    world.playSfx(isNewYear ? 'assets/audio/summon_nypanda.mp3' : 'assets/audio/summon_panda.mp3');
+    const tl = world.getVfxTimeline(`熊猫:${summonKey}`) || {
+      duration: 1.6,
+      events: [{ t: 0.35, fn: 'B动画事件', int: 1 }],
+    };
+    world.spawnEffect({
+      owner: ch,
+      x: clamp(ch.baseX + 7.0 * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX),
+      y: ch.baseY,
+      facing: dir,
+      animName: summonKey,
+      atlasId: 'shared',
+      spriteAnimKey: isNewYear ? 'summon_newyear_panda' : 'summon_panda',
+      unitySceneKey: 'panda:熊猫',
+      scaleX: 0.78,
+      scaleY: 0.78,
+      timeline: tl,
+      onEvent(fx, _a, frame, w) {
+        if (frame === 1) {
+          w.triggerScreenShake('上下', 2);
+          w.spawnDust('land', fx.x, fx.y, dir);
+          w.spawnAttackBox({
+            owner: ch,
+            ownerVfx: fx,
+            x: fx.x - 0.7 * dir,
+            y: fx.y,
+            w: 10.5,
+            h: 3.0,
+            followType: '跟随底座',
+            label: '熊猫',
+            airRange: [0, 8.0],
+            duration: 0.3,
+            dmg: 300,
+            power: 1,
+            orbType: '通灵',
+            vsAir: { eff: '击飞', param: 12.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 12.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 12.0, anim: '空中受击1' },
+            kbEff: '暂无',
+            kbPower: 2,
+            kbDir: 1,
+            kbSpd: 1.0,
+            kbDrag: 5.0,
+            hitstop: 0.1,
+            shakeType: '单次',
+            shakeParam: 2,
+            hitVfxType: '打击',
+            hitVfxParam: 4,
+          });
+        }
+      },
+    });
+    return true;
+  }
+
+  // 2. 贝壳 (蜃): CD 35s, +30% speed 5s, multi-hit 80 dmg launch 10
+  if (summonKey === '贝壳') {
+    ch.setCooldown('通灵', 35.0);
+    ch.applySpeedBuff(0.3, 5.0);
+    world.playSfx('assets/audio/summon_clam.mp3');
+    world.showSubtitle('通灵之术 · 蜃！移速提升', 1.4);
+    const tl = world.getVfxTimeline('贝壳:贝壳') || {
+      duration: 2.2,
+      events: [
+        { t: 0.3, fn: 'B动画事件', int: 1 },
+        { t: 0.65, fn: 'B动画事件', int: 1 },
+        { t: 1.0, fn: 'B动画事件', int: 1 },
+        { t: 1.35, fn: 'B动画事件', int: 1 },
+      ],
+    };
+    world.spawnEffect({
+      owner: ch,
+      x: clamp(ch.baseX + 8.0 * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX),
+      y: ch.baseY,
+      facing: dir,
+      animName: '贝壳',
+      atlasId: 'shared',
+      spriteAnimKey: 'summon_clam',
+      unitySceneKey: 'clam:贝壳',
+      scaleX: 0.78,
+      scaleY: 0.78,
+      timeline: tl,
+      onEvent(fx, _a, frame, w) {
+        if (frame >= 1) {
+          w.spawnAttackBox({
+            owner: ch,
+            ownerVfx: fx,
+            x: fx.x,
+            y: fx.y,
+            w: 11.0,
+            h: 3.5,
+            followType: '不跟随',
+            label: '贝壳',
+            airRange: [0, 8.0],
+            duration: 0.12,
+            dmg: 80,
+            power: 1,
+            orbType: '通灵',
+            vsAir: { eff: '击飞', param: 2.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 10.0, anim: '空中受击1' },
+            vsGround: { eff: '触地', param: 2.0, anim: '地面受击1' },
+            kbEff: '水平击退',
+            kbPower: 1,
+            kbDir: 1,
+            kbSpd: 3.0,
+            kbDrag: 12.0,
+            hitstop: 0.05,
+            shakeType: '单次',
+            shakeParam: 2,
+            hitVfxType: '打击',
+            hitVfxParam: 3,
+          });
+        }
+      },
+    });
+    return true;
+  }
+
+  // 3. 大象 (梦貘): CD 35s, +20% speed 6s, spawns at baseX - 4*dir, massive suction + finisher!
+  if (summonKey === '大象') {
+    ch.setCooldown('通灵', 35.0);
+    ch.applySpeedBuff(0.2, 6.0);
+    world.playSfx('assets/audio/wm_fire_sfx1.mp3', 'sfx');
+    world.showSubtitle('通灵之术 · 梦貘！', 1.4);
+    const tl = world.getVfxTimeline('大象:大象') || {
+      duration: 4.2,
+      events: [
+        { t: 0.867, fn: 'B动画事件', int: 1 },
+        { t: 1.067, fn: 'B动画事件', int: 1 },
+        { t: 1.267, fn: 'B动画事件', int: 1 },
+        { t: 1.467, fn: 'B动画事件', int: 1 },
+        { t: 1.667, fn: 'B动画事件', int: 1 },
+        { t: 1.867, fn: 'B动画事件', int: 1 },
+        { t: 2.067, fn: 'B动画事件', int: 1 },
+        { t: 2.267, fn: 'B动画事件', int: 1 },
+        { t: 2.467, fn: 'B动画事件', int: 1 },
+        { t: 2.667, fn: 'B动画事件', int: 1 },
+        { t: 2.867, fn: 'B动画事件', int: 1 },
+        { t: 3.067, fn: 'B动画事件', int: 1 },
+        { t: 3.267, fn: 'B动画事件', int: 2 },
+      ],
+    };
+    world.spawnEffect({
+      owner: ch,
+      x: clamp(ch.baseX - 4.0 * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX),
+      y: ch.baseY,
+      facing: dir,
+      animName: '大象',
+      atlasId: 'shared',
+      spriteAnimKey: 'summon_baku',
+      unitySceneKey: 'baku:大象',
+      scaleX: 0.78,
+      scaleY: 0.78,
+      timeline: tl,
+      onEvent(fx, _a, frame, w) {
+        if (frame === 1) {
+          w.triggerRadialBlur(1.5, 0.3);
+          w.spawnAttackBox({
+            owner: ch,
+            ownerVfx: fx,
+            x: fx.x + 14.0 * dir,
+            y: fx.y,
+            w: 23.0,
+            h: 3.0,
+            followType: '不跟随',
+            label: '大象',
+            airRange: [0, 10.0],
+            duration: 0.2,
+            dmg: 50,
+            power: 1,
+            orbType: '通灵',
+            vsAir: { eff: '浮空', param: 4.5, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+            kbEff: '暂无',
+            kbPower: 1,
+            kbDir: 1,
+            kbSpd: 5.0,
+            kbDrag: 8.0,
+            pullEff: '水平吸附',
+            pullX: -8.0 * dir,
+            pullTime: 0.1,
+            pullSpd: 10.0,
+            shakeType: '单次',
+            shakeParam: 1,
+          });
+        } else if (frame === 2) {
+          w.spawnAttackBox({
+            owner: ch,
+            ownerVfx: fx,
+            x: fx.x + 13.0 * dir,
+            y: fx.y,
+            w: 21.0,
+            h: 3.0,
+            followType: '不跟随',
+            label: '大象',
+            airRange: [0, 10.0],
+            duration: 0.2,
+            dmg: 50,
+            power: 1,
+            orbType: '通灵',
+            vsAir: { eff: '击飞', param: 10.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 12.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 12.0, anim: '空中受击1' },
+            kbEff: '水平击退',
+            kbPower: 1,
+            kbDir: 1,
+            kbSpd: 15.0,
+            kbDrag: 10.0,
+            hitstop: 0.1,
+            shakeType: '两次',
+            shakeParam: 2,
+            hitVfxType: '打击',
+            hitVfxParam: 4,
+          });
+        }
+      },
+    });
+    return true;
+  }
+
+  return false;
+}
+
+
+  /* ===== src/engine/character.js ===== */
+/* src/engine/character.js */
+
+/**
+ * 《HTML火影1.0》Exact Character Base Class
+ * Core battle logic module
+ * damage/crit, substitution, super armor, invincibility, cancel flags, AnimationEvents).
+ */
+
+class CharacterEntity {
+  constructor(opts) {
+    this.slot = opts.slot; // 'p1' | 'p2'
+    this.team = opts.slot === 'p1' ? '己方' : '敌方'; // 角色归属
+    this.charId = opts.charId; // 'white_mask' | 'edo_tobirama' | 'taka_sasuke'
+    this.config = opts.config; // roster character entry
+    this.timelines = opts.timelines || {}; // exact anim_timelines.json for this character
+    this.kit = opts.kit; // character-specific subclass module
+    this.scrollId = opts.scrollId || 'super_armor';
+    this.summonId = opts.summonId || 'panda';
+    this.scrollKey = opts.scrollKey || '霸体'; // '霸体' | '散' | '八连臭火' | '反'
+    const rawQueue = Array.isArray(opts.summonQueue) && opts.summonQueue.length > 0
+      ? opts.summonQueue.slice(0, 3)
+      : [opts.summonKey || '熊猫', '大象', '贝壳'];
+    this.summonQueue = rawQueue;
+    this.summonUsedCount = Math.max(0, Math.min(rawQueue.length, opts.summonUsedCount || 0));
+    this.summonUsesMax = Math.min(3, rawQueue.length);
+    this.summonUsesLeft = Math.max(0, this.summonUsesMax - this.summonUsedCount);
+    this.summonKey = this.summonQueue[Math.min(this.summonUsedCount, this.summonQueue.length - 1)] || opts.summonKey || '熊猫';
+    this.enhanceMode = opts.enhanceMode || '暂无'; // '暂无' | '进阶'
+    // Ranked high-tier hidden AI perks (2900+ CD -1s; 3900+ Ult zero recovery & all skills ground-sweep)
+    this.rankedCdBonus = opts.rankedCdBonus || 0.0;
+    this.rankedUltNoRecovery = Boolean(opts.rankedUltNoRecovery);
+    this.rankedSkillGroundSweep = Boolean(opts.rankedSkillGroundSweep);
+
+    // 2.5D spatial transform (底座位置 & 角色位置)
+    this.baseX = opts.spawnX ?? (opts.slot === 'p1' ? WORLD.P1_SPAWN_X : WORLD.P2_SPAWN_X);
+    this.baseY = opts.spawnY ?? WORLD.SPAWN_Y;
+    this.airHeight = 0.0; // 浮空高度 = bodyY - baseY
+    this.facing = opts.slot === 'p1' ? 1 : -1; // 攻击方向.x
+    this.attackDirY = 0; // 攻击方向.y
+    this.inputDir = { x: 0, y: 0 };
+    this.dirBufferX = 0;
+    this.dirJustPressedX = 0;
+    this._consumeDirBuffer = null;
+    this.moveDir = { x: 0, y: 0 };
+
+    // Base stats (Character__ctor exact values)
+    const hpMult = opts.hpMultiplier ?? 1.0;
+    this.maxHp = Math.round(CHAR_DEFAULTS.MAX_HP * hpMult);
+    this.hp = this.maxHp;
+    this.hpTrail = this.maxHp;
+    this.maxEnergy = CHAR_DEFAULTS.MAX_ENERGY;
+    this.energy = 0.0;
+    this.ultPoints = CHAR_DEFAULTS.START_ULT_POINTS;
+    this.maxUltPoints = CHAR_DEFAULTS.MAX_ULT_POINTS;
+    this.ultUnlockPoints = CHAR_DEFAULTS.ULT_UNLOCK_POINTS;
+
+    // Cooldowns & timers
+    this.subCooldownMax = CHAR_DEFAULTS.SUB_COOLDOWN;
+    this.wakeInvulnTime = CHAR_DEFAULTS.WAKE_INVULN_TIME;
+    this.cdTickAccum = 0.0;
+    this.cd = {
+      s1: 0.0,
+      s2: 0.0,
+      ult: 0.0,
+      scroll: 0.0,
+      summon: 0.0,
+      sub: 0.0,
+      sub1: 0.0,
+    };
+    this.cdMax = {
+      s1: 10.0,
+      s2: 10.0,
+      scroll: 25.0,
+      summon: 35.0,
+      sub: 15.0,
+    };
+    this.s1Hit = false; // 一技能命中 (for 1 orb per cast)
+    this.s2Hit = false; // 二技能命中
+
+    // Multi-stage timers & yellow bars (0..1 fill + remaining seconds for crisp HUD rings)
+    this.s1Stage2Timer = 0.0;
+    this.s1Stage3Timer = 0.0;
+    this.s2Stage2Timer = 0.0;
+    this.s2Stage3Timer = 0.0;
+    this.yellowBars = { attack: 0.0, s1: 0.0, s2: 0.0, ult: 0.0, sub1: 0.0 };
+    this.yellowSecs = { s1: 0.0, s2: 0.0, sub1: 0.0 };
+    this.lastHitByUlt = false;
+    this.lastAttacker = null;
+
+    // Movement & combat modifiers
+    this.moveSpeed = CHAR_DEFAULTS.MOVE_SPEED;
+    this.extraSpeed = 0.0;
+    this.slowAccum = 0.0;
+    this.slowTimer = 0.0;
+    this.isSlowed = false;
+    this.hasteAccum = 0.0;
+    this.hasteTimer = 0.0;
+    this.isHasted = false;
+    this.isSpeedOverride = false; // 是否变速
+    this.overrideSpeedX = 0.0;
+    this.overrideSpeedY = 0.0;
+
+    // Damage / Defense / Crit
+    this.dmgBonus = 0.0;
+    this.atkBonus = 0.0;
+    this.s1Bonus = 0.0;
+    this.s2Bonus = 0.0;
+    this.ultBonus = 0.0;
+    this.scrollBonus = 0.0;
+    this.summonBonus = 0.0;
+    this.s1CdReduce = 0.0;
+    this.s2CdReduce = 0.0;
+    this.summonCdReduce = 0.0;
+    this.critRate = CHAR_DEFAULTS.CRIT_RATE;
+    this.critMult = CHAR_DEFAULTS.CRIT_MULT;
+    this.critBuffTimer = 0.0;
+    this.critBuffVal = 0.0;
+    this.blockDef = 1.0; // 格挡防御
+    this.extraDef = 0.0; // 叠加防御力
+    this.damageReduction = 0.0; // 免伤率
+    this.protDr = 0.0; // 保护值免伤率
+
+    // Body dimensions
+    this.bodyHeights = [CHAR_DEFAULTS.BODY_HEIGHT_STAND, CHAR_DEFAULTS.BODY_HEIGHT_AIR];
+    this.colliderW = CHAR_DEFAULTS.COLLIDER_W;
+    this.colliderH = CHAR_DEFAULTS.COLLIDER_H;
+
+    // Exact State Machine Strings
+    this.specialForm = '暂无'; // 特殊形态 (e.g. '虚化')
+    this.hitState = '无'; // '无' | '僵直' | '浮空' | '躺地' | '抓取' | '死亡'
+    this.attackState = '无'; // '无' | '普攻1段' | ... | '替身' | '起身' | '秘卷' | '通灵'
+    this.currentAnim = '待机'; // Unity state name (Chinese)
+    this.animTime = 0.0;
+    this.animSpeed = 1.0;
+    this.animFrozen = false; // 是否动画停止
+    this.firedEventIdx = 0; // tracks fired m_Events up to animTime
+    this.stageGuardTimer = 0.0; // 攻击转阶段保护计时 (0.1s)
+
+    // Hit / Airborne / Bounce / Protection state
+    this.hitstunTimer = 0.0;
+    this.grabTimer = 0.0;
+    this.lyingTimer = 1.0;
+    this.hitstopTimer = 0.0; // 时停计时
+    this.isFrozen = false; // 是否时停
+    this.selfHitstopTimer = 0.0; // 自身卡肉
+    this.grabTag = '暂无';
+    this.canStandUp = false; // 是否可起立
+    this.canBounce = true; // 是否可弹地
+    this.forceBounce = false; // 是否强制弹地
+    this.fallVel = 0.0; // 下落速度
+    this.fallAccel = -25.0; // 下落加速度 (becomes -(29 + airProtLevel))
+    this.bounceVel = 0.0;
+    this.airProtValue = 0; // 浮空保护值
+    this.airProtLevel = 0; // 浮空保护等级
+    this.otgProtValue = 0; // 扫地保护值
+    this.firstLaunchHp = this.maxHp; // 首次击飞时血量
+    this.isFirstLaunch = true;
+
+    // Adsorption & Follow-Grab
+    this.isAdsorbed = false;
+    this.adsorbTimer = 0.0;
+    this.adsorbTargetX = 0.0;
+    this.adsorbTargetY = 0.0;
+    this.adsorbSpeed = 0.0;
+    this.followGrabOwner = null; // CharacterEntity | null
+    this.followGrabVfx = null;   // EffectEntity | null
+    this.followGrabTimer = 0.0;
+    this.followGrabOffsetX = 0.0;
+    this.followGrabOffsetY = 0.0;
+
+    // Dash / Knockback / Self-Jump
+    this.isDashing = false;
+    this.isKnockedBack = false;
+    this.dashDirX = 1;
+    this.dashSpeedX = 0.0;
+    this.dashDrag = 0.0;
+    this.dashDist = 0.0;
+    this.dashStartX = 0.0;
+    this.storedKbSpeed = 0.0; // 击退存储速度 (applied after 卡肉 ends)
+
+    this.isJumping = false;
+    this.jumpHeight = 0.0;
+    this.jumpStartY = 0.0;
+    this.jumpAccel = 0.0;
+
+    // Armor, Shield, Block, Invincibility, Vanish
+    this.armorLevel = 0; // 0, 1, 2, 3
+    this.isSuperArmor = false;
+    this.superArmorTimer = 0.0;
+    this.armorUseGuardTimer = 0.0;
+    this.isShield = false;
+    this.isBlocking = false;
+    this.blockTimer = 0.0;
+    this.blockCount = 0;
+
+    this.isInvuln = false;
+    this.invulnLayers = 0;
+    this.invulnTimer = 0.0;
+    this.subInvulnTimer = 0.0;
+    this.subInvulnExtra = 0.0;
+    this.isVanished = false;
+    this.spriteAlpha = 1.0;
+    this.baseAlpha = 1.0;
+    this.isDead = false;
+    this.deathTimer = 0.0;
+
+    // Hit Flash (命中滤镜 0.3s)
+    this.hitFlashTimer = 0.0;
+    this.hitFlashColor = null;
+    this.hitFlashAmount = 0.0;
+
+    // Cancel Flags (9 flags from Character)
+    this.cancel = {
+      move: false,
+      s1: false,
+      s2: false,
+      ult: false,
+      item: false,
+      attack: false,
+      combo: false,
+      sub1: false,
+      sub2: false,
+    };
+
+    // UI dynamic icon overrides (e.g., Taka Sasuke S2 3-stage icons, Tobirama swap icon, White Mask sub-skill)
+    this.uiIcons = {
+      s1: opts.config.icons?.skill1 || null,
+      s2: opts.config.icons?.skill2 || null,
+      ult: opts.config.icons?.ult || null,
+      sub1: null,
+      scroll: null, // overridden if 白面具 equips 反
+    };
+
+    // Character-specific runtime state bag (populated by kit.init)
+    this.kitState = {};
+    this.stats = { damageDealt: 0, hitsLanded: 0, maxCombo: 0, subsUsed: 0, ultsUsed: 0 };
+
+    if (this.kit && typeof this.kit.init === 'function') {
+      this.kit.init(this);
+    }
+  }
+
+  get bodyY() {
+    return this.baseY + this.airHeight;
+  }
+
+  setFacing(dir) {
+    if (dir > 0) this.facing = 1;
+    else if (dir < 0) this.facing = -1;
+  }
+
+  flipFromInput() {
+    if (this.inputDir.x > 0) {
+      this.facing = 1;
+      if (this._consumeDirBuffer) this._consumeDirBuffer();
+      this.dirBufferX = 0;
+    } else if (this.inputDir.x < 0) {
+      this.facing = -1;
+      if (this._consumeDirBuffer) this._consumeDirBuffer();
+      this.dirBufferX = 0;
+    } else if (this.dirBufferX !== 0) {
+      this.facing = this.dirBufferX > 0 ? 1 : -1;
+      if (this._consumeDirBuffer) this._consumeDirBuffer();
+      this.dirBufferX = 0;
+    }
+    this.attackDirY = this.inputDir.y > 0 ? 1 : this.inputDir.y < 0 ? -1 : 0;
+  }
+
+  flipSelf() {
+    this.facing = this.facing === 1 ? -1 : 1;
+  }
+
+  // ==================== EXACT Character_Update ORDER ====================
+  update(dt, world, input) {
+    if (input) {
+      this.inputDir.x = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+      this.inputDir.y = (input.up ? 1 : 0) - (input.down ? 1 : 0);
+      this.dirBufferX = input.dirBufferX || 0;
+      this.dirJustPressedX = input.dirJustPressedX || 0;
+      this._consumeDirBuffer = input.consumeDirBuffer || null;
+    } else {
+      this.inputDir.x = 0;
+      this.inputDir.y = 0;
+      this.dirBufferX = 0;
+      this.dirJustPressedX = 0;
+      this._consumeDirBuffer = null;
+    }
+
+    // All characters can turn around cleanly during basic-attack startup (所有角色平A都能调头!)
+    if (
+      world.isFighting &&
+      !this.isDead &&
+      this.hitState === '无' &&
+      (this.attackState.startsWith('普攻') || this.attackState === '强化普攻') &&
+      this.animTime <= 0.08 &&
+      (this.inputDir.x !== 0 || this.dirJustPressedX !== 0)
+    ) {
+      const turnX = this.dirJustPressedX || this.inputDir.x;
+      if (turnX !== 0 && turnX !== this.facing) {
+        this.facing = turnX > 0 ? 1 : -1;
+        if (this._consumeDirBuffer) this._consumeDirBuffer();
+        this.dirBufferX = 0;
+      }
+    }
+
+    // Smooth white HP trail
+    if (this.hpTrail > this.hp) {
+      this.hpTrail = Math.max(this.hp, this.hpTrail - this.maxHp * 0.45 * dt);
+    } else {
+      this.hpTrail = this.hp;
+    }
+
+    if (this.isDead) {
+      this.deathTimer += dt;
+      return;
+    }
+
+    // 1. 底座维护 (Move + 冲刺 + map bounds clamp)
+    this._updateBase(dt, world);
+
+    // 2. 浮空下落 (Airborne gravity, bounce, lying, self-jump, adsorption, follow-grab)
+    this._updateAirborneAndFollow(dt, world);
+
+    // 3. 计时轮循 (Hitstun, grab, lying, hitstop, invuln, 0.1s batched cooldown refresh)
+    this._updateTimers(dt, world);
+
+    // 4. Advance Animation & Fire exact Unity m_Events!
+    this._updateAnimationAndEvents(dt, world);
+
+    // 5. 霸体更新 (virtual)
+    this._updateArmorBase();
+    if (this.kit?.updateArmor) this.kit.updateArmor(this, world);
+
+    // 6. 状态维护
+    this._maintainState(dt, world);
+
+    // 7. 默认状态维护 (idle / walk animation)
+    if (
+      this.attackState === '无' &&
+      this.hitState === '无' &&
+      this.specialForm === '暂无' &&
+      this.stageGuardTimer <= 0
+    ) {
+      const targetAnim = this.inputDir.x !== 0 || this.inputDir.y !== 0 ? '移动' : '待机';
+      if (this.currentAnim !== targetAnim) {
+        this.playAnim(targetAnim, 0);
+      }
+    }
+
+    // 8. 移动取消后摇
+    if (
+      this.stageGuardTimer <= 0 &&
+      this.hitState === '无' &&
+      !this.isFrozen &&
+      this.cancel.move &&
+      (this.inputDir.x !== 0 || this.inputDir.y !== 0)
+    ) {
+      this.cancel.move = false;
+      this.attackState = '无';
+    }
+
+    // 9. Subclass Update (yellow bars, timers, Kamui pocket, Flying Raijin mark, etc.)
+    if (this.kit?.update) this.kit.update(this, dt, world);
+  }
+
+  _updateBase(dt, world) {
+    // Move()
+    if (world.isFighting && this.attackState === '无' && this.hitState === '无') {
+      if (this.inputDir.x > 0) {
+        this.moveDir.x = 1;
+        this.facing = 1;
+      } else if (this.inputDir.x < 0) {
+        this.moveDir.x = -1;
+        this.facing = -1;
+      } else {
+        this.moveDir.x = 0;
+      }
+      this.moveDir.y = this.inputDir.y > 0 ? 1 : this.inputDir.y < 0 ? -1 : 0;
+      this.attackDirY = this.moveDir.y;
+
+      this.isDashing = false;
+      this.dashSpeedX = 0;
+      this.dashDrag = 0;
+
+      if (!this.isFrozen) {
+        const effSpeed = clamp(((this.extraSpeed + this.moveSpeed) * 11.0) / 12.0, 1.0, 99.0);
+        this.baseX += this.moveDir.x * effSpeed * dt;
+        this.baseY += this.moveDir.y * CHAR_DEFAULTS.WALK_Y_RATIO * effSpeed * dt;
+      }
+    }
+
+    // Mid-attack speed override (变速)
+    if (this.attackState !== '无' && this.isSpeedOverride && !this.isFrozen) {
+      this.baseX += this.inputDir.x * this.overrideSpeedX * dt;
+      this.baseY += this.inputDir.y * CHAR_DEFAULTS.WALK_Y_RATIO * this.overrideSpeedY * dt;
+    }
+
+    // 冲刺()
+    if (this.hitState === '无') {
+      if (this.isDashing && !this.isFrozen) {
+        this.baseX += this.dashDirX * this.dashSpeedX * dt;
+        if (Math.abs(this.baseX - this.dashStartX) >= this.dashDist) {
+          this.dashSpeedX -= this.dashDrag * dt * CHAR_DEFAULTS.DASH_DRAG_MULT;
+          if (this.dashSpeedX <= 0) {
+            this.dashSpeedX = 0;
+            this.isDashing = false;
+          }
+        }
+      }
+      if (this.isJumping && Math.abs(this.airHeight - this.jumpStartY) >= this.jumpHeight) {
+        this.fallVel = 0;
+        this.jumpAccel = 0;
+        this.isJumping = false;
+      }
+      if (this.attackState === '无' && !this.isJumping && this.specialForm === '暂无') {
+        this.land();
+      }
+    } else {
+      if (this.isDashing) this.isDashing = false;
+      if (this.isSpeedOverride) this.stopSpeedOverride();
+    }
+
+    if (this.attackState === '无' || this.attackState === '替身') {
+      if (this.isSpeedOverride) this.stopSpeedOverride();
+    }
+
+    // Knockback motion (runs regardless of hitState)
+    if (this.isKnockedBack && !this.isFrozen) {
+      if (this.dashSpeedX > 0) {
+        this.baseX += this.dashDirX * this.dashSpeedX * dt;
+        this.dashSpeedX -= this.dashDrag * dt * CHAR_DEFAULTS.DASH_DRAG_MULT;
+        if (this.dashSpeedX < 0) this.dashSpeedX = 0;
+      }
+      if (this.dashSpeedX <= 0 && this.storedKbSpeed === 0) {
+        this.isKnockedBack = false;
+      }
+    }
+
+    // Clamp to arena bounds [-15, 15] x [-5, 1]
+    this.baseX = clamp(this.baseX, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+    this.baseY = clamp(this.baseY, WORLD.MAP_Y_MIN, WORLD.MAP_Y_MAX);
+  }
+
+  _updateAirborneAndFollow(dt, world) {
+    if (!this.isFrozen) {
+      if (this.hitState !== '无') {
+        if (this.hitState === '浮空') {
+          this.fallVel += this.fallAccel * dt;
+          this.airHeight += this.fallVel * dt;
+
+          if (this.airHeight <= 0.0 && this.fallVel < 0.0) {
+            this.bounceVel = this.fallVel * CHAR_DEFAULTS.BOUNCE_FACTOR;
+            this.fallVel = 0.0;
+            this.airHeight = 0.0;
+
+            if (this.forceBounce || (this.canBounce && this.airProtLevel < 2 && !this.isSuperArmor)) {
+              // Bounce!
+              this.fallVel = -this.bounceVel;
+              this.canBounce = false;
+              this.forceBounce = false;
+              this.playHitAnim('弹地');
+              world.spawnDust('land', this.baseX, this.baseY, this.facing);
+            } else {
+              // Enter 躺地
+              this.playHitAnim('躺地');
+              this.hitState = '躺地';
+              world.spawnDust('land', this.baseX, this.baseY, this.facing);
+              if (this.isFirstLaunch || this.otgProtValue < 0.1 * this.firstLaunchHp) {
+                this.lyingTimer = 0.5;
+              } else if (this.otgProtValue < 0.2 * this.firstLaunchHp) {
+                this.lyingTimer = 0.3;
+              } else {
+                this.lyingTimer = 0.1;
+              }
+            }
+          }
+        }
+      } else if (this.isJumping) {
+        this.fallVel += this.jumpAccel * dt;
+        this.airHeight += this.fallVel * dt;
+        if (this.airHeight <= 0.0 && this.fallVel < 0.0) {
+          this.fallVel = 0.0;
+          this.airHeight = 0.0;
+          this.isJumping = false;
+        }
+      }
+    }
+
+    // Adsorption (runs even during hitstop)
+    if (this.isAdsorbed && this.adsorbTimer > 0) {
+      this.adsorbTimer -= dt;
+      if (this.hitState !== '抓取' && this.armorLevel < 3) {
+        const dx = this.adsorbTargetX - this.baseX;
+        const dy = this.adsorbTargetY - this.baseY;
+        const dist = Math.hypot(dx, dy);
+        const step = this.adsorbSpeed * dt;
+        if (dist <= step || dist < 1e-4) {
+          this.baseX = this.adsorbTargetX;
+          this.baseY = this.adsorbTargetY;
+        } else {
+          this.baseX += (dx / dist) * step;
+          this.baseY += (dy / dist) * step;
+        }
+        this.baseX = clamp(this.baseX, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+        this.baseY = clamp(this.baseY, WORLD.MAP_Y_MIN, WORLD.MAP_Y_MAX);
+      }
+      if (this.armorLevel >= 3 || this.adsorbTimer <= 0) {
+        this.isAdsorbed = false;
+      }
+    }
+
+    // Follow-Grab tracking (runs even during hitstop)
+    if (this.hitState === '抓取' && this.followGrabTimer > 0) {
+      if (this.followGrabOwner) {
+        if (this.followGrabOwner.hitState === '无' && !this.followGrabOwner.isDead) {
+          this.baseX = clamp(this.followGrabOwner.baseX + this.followGrabOffsetX, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+          this.baseY = clamp(this.followGrabOwner.baseY, WORLD.MAP_Y_MIN, WORLD.MAP_Y_MAX);
+          this.airHeight = Math.max(0, this.followGrabOwner.airHeight + this.followGrabOffsetY);
+        } else {
+          // Grabber was interrupted -> release quickly
+          this.followGrabOwner = null;
+          this.followGrabTimer = 0;
+          this.grabTimer = Math.min(this.grabTimer, 0.1);
+        }
+      } else if (this.followGrabVfx) {
+        if (this.followGrabVfx.alive) {
+          this.baseX = clamp(this.followGrabVfx.x + this.followGrabOffsetX, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+          this.baseY = clamp(this.followGrabVfx.y, WORLD.MAP_Y_MIN, WORLD.MAP_Y_MAX);
+          this.airHeight = Math.max(0, this.followGrabOffsetY);
+        } else {
+          this.followGrabVfx = null;
+          this.followGrabTimer = 0;
+          this.grabTimer = Math.min(this.grabTimer, 0.1);
+        }
+      }
+    }
+  }
+
+  _updateTimers(dt, world) {
+    // Stage guard timer
+    if (this.stageGuardTimer > 0) {
+      this.stageGuardTimer = Math.max(0, this.stageGuardTimer - dt);
+    }
+
+    // Self hitstop (only pauses animation)
+    if (this.selfHitstopTimer > 0) {
+      this.selfHitstopTimer -= dt;
+      if (this.selfHitstopTimer <= 0) {
+        this.selfHitstopTimer = 0;
+        if (!this.isFrozen && !this.animFrozen) this.animSpeed = 1.0;
+      }
+    }
+
+    // Target hitstop / time-stop (时停计时)
+    if (this.isFrozen) {
+      this.hitstopTimer -= dt;
+      if (this.hitstopTimer <= 0) {
+        this.hitstopTimer = 0;
+        this.isFrozen = false;
+        if (!this.animFrozen && this.selfHitstopTimer <= 0) this.animSpeed = 1.0;
+        if (this.storedKbSpeed !== 0) {
+          this.dashSpeedX = this.storedKbSpeed;
+          this.storedKbSpeed = 0;
+        }
+      }
+    }
+
+    // Hit flash (0.3s)
+    if (this.hitFlashTimer > 0) {
+      this.hitFlashTimer -= dt;
+      if (this.hitFlashTimer <= 0) {
+        this.hitFlashTimer = 0;
+        this.hitFlashColor = null;
+        this.hitFlashAmount = 0;
+      }
+    }
+
+    // Speed buffs/debuffs
+    if (this.isSlowed && !this.isFrozen) {
+      this.slowTimer -= dt;
+      if (this.slowTimer <= 0) {
+        this.extraSpeed += this.slowAccum;
+        this.slowAccum = 0;
+        this.slowTimer = 0;
+        this.isSlowed = false;
+      }
+    }
+    if (this.isHasted && !this.isFrozen) {
+      this.hasteTimer -= dt;
+      if (this.hasteTimer <= 0) {
+        this.extraSpeed -= this.hasteAccum;
+        this.hasteAccum = 0;
+        this.hasteTimer = 0;
+        this.isHasted = false;
+      }
+    }
+    if (this.critBuffTimer > 0 && !this.isFrozen) {
+      this.critBuffTimer -= dt;
+      if (this.critBuffTimer <= 0) {
+        this.critRate -= this.critBuffVal;
+        this.critBuffVal = 0;
+        this.critBuffTimer = 0;
+      }
+    }
+
+    // Timed invincibility (无敌持续计时)
+    if (this.isInvuln && this.invulnTimer > 0 && !this.isFrozen) {
+      this.invulnTimer -= dt;
+      if (this.invulnTimer <= 0) {
+        this.invulnTimer = 0;
+        this.invulnLayers -= 1;
+        if (this.invulnLayers <= 0) {
+          this.invulnLayers = 0;
+          this.isInvuln = false;
+          this.isVanished = false;
+          this.baseAlpha = 1.0;
+          if (this.subInvulnTimer <= 0) this.spriteAlpha = 1.0;
+        }
+      }
+    }
+
+    // Sub / Wakeup invincibility (替身无敌计时)
+    if (this.isInvuln && this.subInvulnTimer > 0 && !world.battleTimeStop) {
+      this.subInvulnTimer -= dt;
+      if (this.subInvulnTimer <= 0) {
+        this.subInvulnTimer = 0;
+        this.invulnLayers -= 1;
+        if (this.invulnLayers <= 0) {
+          this.invulnLayers = 0;
+          this.isInvuln = false;
+          this.isVanished = false;
+          this.spriteAlpha = 1.0;
+          this.baseAlpha = 1.0;
+        }
+      }
+    }
+
+    // Hit states countdown (when !是否时停)
+    if (this.hitState !== '无' && !this.isFrozen) {
+      if (this.hitState === '僵直') {
+        if (this.hitstunTimer > 0) {
+          this.hitstunTimer -= dt;
+          if (this.hitstunTimer <= 0) {
+            this.hitstunTimer = 0;
+            this.hitState = this.airHeight >= 0.3 ? '浮空' : '无';
+          }
+        } else {
+          this.hitState = this.airHeight >= 0.3 ? '浮空' : '无';
+        }
+      } else if (this.hitState === '抓取') {
+        if (this.grabTimer > 0) {
+          this.grabTimer -= dt;
+          if (this.grabTimer <= 0) {
+            this.grabTimer = 0;
+            this.followGrabTimer = 0;
+            this.followGrabOwner = null;
+            this.followGrabVfx = null;
+            this.launch(2, 3.0, '空中受击1');
+            this.playHitAnim('下落');
+          }
+        }
+      } else if (this.hitState === '躺地') {
+        if (this.lyingTimer > 0) {
+          this.lyingTimer -= dt;
+          if (this.lyingTimer <= 0) {
+            this.lyingTimer = 0;
+            this.playHitAnim('起身');
+            this._onLyingEnd(world);
+          }
+        }
+      }
+    }
+
+    // Batched cooldown refresh (every 0.1s when !战斗时停)
+    if (!world.battleTimeStop) {
+      this.cdTickAccum += dt;
+      if (this.cdTickAccum >= CHAR_DEFAULTS.CD_TICK_INTERVAL) {
+        const step = this.cdTickAccum;
+        this.cdTickAccum = 0;
+        this._refreshCooldowns(step, world);
+      }
+    }
+  }
+
+  _refreshCooldowns(step, world) {
+    if (world.trainingInfiniteFire) {
+      this.cd.s1 = 0;
+      this.cd.s2 = 0;
+      this.cd.sub = 0;
+      this.cd.scroll = 0;
+      this.cd.summon = 0;
+      this.s1Hit = false;
+      this.s2Hit = false;
+      this.ultPoints = this.maxUltPoints;
+    } else {
+      if (this.cd.sub > 0) this.cd.sub = Math.max(0, this.cd.sub - step);
+      if (this.cd.s1 > 0) {
+        this.cd.s1 = Math.max(0, this.cd.s1 - step);
+        if (this.cd.s1 <= 0) this.s1Hit = false;
+      }
+      if (this.cd.s2 > 0) {
+        this.cd.s2 = Math.max(0, this.cd.s2 - step);
+        if (this.cd.s2 <= 0) this.s2Hit = false;
+      }
+      if (this.cd.ult > 0) this.cd.ult = Math.max(0, this.cd.ult - step);
+      if (this.cd.scroll > 0) this.cd.scroll = Math.max(0, this.cd.scroll - step);
+      if (this.cd.summon > 0) this.cd.summon = Math.max(0, this.cd.summon - step);
+    }
+
+    // Multi-stage timers (stage 3 ticks before stage 2, exact C# if/else)
+    if (this.s1Stage3Timer > 0) this.s1Stage3Timer = Math.max(0, this.s1Stage3Timer - step);
+    else if (this.s1Stage2Timer > 0) this.s1Stage2Timer = Math.max(0, this.s1Stage2Timer - step);
+
+    if (this.s2Stage3Timer > 0) this.s2Stage3Timer = Math.max(0, this.s2Stage3Timer - step);
+    else if (this.s2Stage2Timer > 0) this.s2Stage2Timer = Math.max(0, this.s2Stage2Timer - step);
+  }
+
+  _updateAnimationAndEvents(dt, world) {
+    if (this.animFrozen || this.animSpeed <= 0) return;
+
+    const tl = this.timelines[this.currentAnim];
+    const dur = tl ? Math.max(0.05, tl.duration) : 0.6;
+    const spd = (tl?.speed || 1.0) * this.animSpeed;
+
+    const prevTime = this.animTime;
+    this.animTime += dt * spd;
+
+    // Fire exact Unity AnimationClip m_Events in chronological order
+    if (tl && tl.events && tl.events.length > 0) {
+      const startAnim = this.currentAnim;
+      while (this.firedEventIdx < tl.events.length) {
+        const ev = tl.events[this.firedEventIdx];
+        if (ev.t <= this.animTime + 1e-5) {
+          this.firedEventIdx += 1;
+          this._dispatchAnimEvent(ev, world);
+          // If the event switched animation state, stop firing old clip events!
+          if (this.currentAnim !== startAnim) return;
+        } else {
+          break;
+        }
+      }
+    }
+
+    // Ranked 3900+ Boss Perk: Ultimate has ZERO hard recovery — freely cancelable into skills/attacks!
+    if (
+      this.rankedUltNoRecovery &&
+      this.attackState === '奥义' &&
+      this.hitState === '无' &&
+      this.animTime >= Math.min(dur * 0.52, 1.25)
+    ) {
+      this.cancel.s1 = true;
+      this.cancel.s2 = true;
+      this.cancel.attack = true;
+      this.cancel.item = true;
+      this.cancel.combo = true;
+      this.cancel.move = true;
+    }
+
+    // End-of-clip transitions (matching 动画帧检测 normalizedTime >= 0.99)
+    if (this.animTime >= dur * 0.99) {
+      if (tl?.loop) {
+        this.animTime = this.animTime % dur;
+        this.firedEventIdx = 0;
+      } else {
+        if (this.currentAnim.includes('起身')) {
+          this.playAnim('待机', 0);
+          this.attackState = '无';
+          this.hitState = '无';
+        } else if (
+          (this.currentAnim.includes('空中受击1') ||
+            this.currentAnim.includes('空中受击2') ||
+            this.currentAnim.includes('弹地')) &&
+          this.hitState === '浮空'
+        ) {
+          this.playHitAnim('下落');
+        } else if (this.attackState !== '无' && this.hitState === '无') {
+          // Safety completion if clip ended after last event
+          this.endAttack();
+        }
+      }
+    }
+  }
+
+  _dispatchAnimEvent(ev, world) {
+    const fn = ev.fn;
+    const pInt = ev.int || 0;
+    if (fn === 'A动画事件') {
+      if (this.kit?.onAnimEvent) this.kit.onAnimEvent(this, this.currentAnim, pInt, world);
+    } else if (fn === '普攻下一段可接') {
+      this.cancel.attack = pInt !== 0;
+    } else if (fn === '后摇一技能可接') {
+      this.cancel.s1 = pInt !== 0;
+    } else if (fn === '后摇二技能可接') {
+      this.cancel.s2 = pInt !== 0;
+    } else if (fn === '后摇双技能可接') {
+      this.cancel.s1 = pInt !== 0;
+      this.cancel.s2 = pInt !== 0;
+    } else if (fn === '后摇奥义可接') {
+      this.cancel.ult = pInt !== 0;
+    } else if (fn === '后摇秘卷通灵可接') {
+      this.cancel.item = pInt !== 0;
+    } else if (fn === '后摇可接') {
+      const v = pInt !== 0;
+      this.cancel.s1 = v;
+      this.cancel.s2 = v;
+      this.cancel.item = v;
+      this.cancel.ult = v;
+    } else if (fn === '前摇组合技可接') {
+      this.cancel.combo = pInt !== 0;
+    } else if (fn === '后摇移动可接') {
+      if (pInt === 1 && this.stageGuardTimer <= 0) {
+        this.cancel.move = true;
+      } else if (pInt === 14 && this.stageGuardTimer <= 0) {
+        // Note: in Unity clips like 白面具 一技能1段, int=14 is passed; allow move cancel on recovery
+        this.cancel.move = true;
+      }
+    } else if (fn === '攻击结束') {
+      this.endAttack();
+    } else if (fn === '落地') {
+      this.land();
+    } else if (fn === '角色翻转') {
+      this.flipFromInput();
+    } else if (fn === '自身翻转') {
+      this.flipSelf();
+    } else if (fn === '急停') {
+      this.hardStop();
+    }
+  }
+
+  _updateArmorBase() {
+    if (this.armorLevel >= 1 && !this.isSuperArmor && this.attackState === '无' && !this.isShield) {
+      this.armorLevel = 0;
+    }
+    if (this.attackState === '秘卷' || this.attackState === '通灵') {
+      this.armorLevel = 3;
+    }
+  }
+
+  _maintainState(dt, world) {
+    if (this.hp > this.maxHp) this.hp = this.maxHp;
+    if (this.hp <= 0) {
+      this.hp = 0;
+      this._die(world);
+      return;
+    }
+    if (this.energy > this.maxEnergy) this.energy = this.maxEnergy;
+    if (this.energy < 0) this.energy = 0;
+    this.ultPoints = clamp(this.ultPoints, 0, this.maxUltPoints);
+
+    if (this.hitState !== '无' && this.attackState !== '无') {
+      this.attackState = '无';
+    }
+    if (this.isShield && this.hitState !== '无') {
+      this.endShield();
+    }
+    if (this.hitState !== '无' && this.isBlocking) {
+      this.clearBlock();
+    }
+
+    // Super armor maintenance (状态维护)
+    if (this.isSuperArmor && !this.isFrozen && this.armorUseGuardTimer >= 0) {
+      this.armorUseGuardTimer -= dt;
+    }
+    if (this.superArmorTimer > 0 && this.isSuperArmor && !this.isFrozen) {
+      if (this.armorLevel < 2) this.armorLevel = 2;
+      else if (this.armorLevel >= 3 && this.armorUseGuardTimer <= 0) {
+        this.endSuperArmor();
+        return;
+      }
+      this.superArmorTimer -= dt;
+      if (this.superArmorTimer <= 0) {
+        this.endSuperArmor();
+      }
+    }
+  }
+
+  // ==================== ANIMATION & STATE TRANSITIONS ====================
+  playAnim(animName, startFrame = 0) {
+    this.currentAnim = animName;
+    const tl = this.timelines[animName];
+    let t0 = 0;
+    if (startFrame > 0 && tl) {
+      // Exact Unity frame jump: (frame / sampleRate)
+      const fps = tl.sampleRate || 30;
+      t0 = Math.min(tl.duration * 0.98, startFrame / fps);
+    }
+    this.animTime = t0;
+    this.firedEventIdx = 0;
+    if (tl && tl.events && t0 > 0) {
+      while (this.firedEventIdx < tl.events.length && tl.events[this.firedEventIdx].t < t0) {
+        this.firedEventIdx += 1;
+      }
+    }
+  }
+
+  playHitAnim(animName) {
+    this.playAnim(animName, 0);
+  }
+
+  // 攻击转阶段 (3-arg flips, 4-arg with flip=false does NOT flip)
+  enterAttackStage(stateName, animName, startFrame = 0, allowFlip = true, world = null) {
+    this.stageGuardTimer = CHAR_DEFAULTS.STAGE_GUARD_TIME;
+    this.attackState = stateName;
+    this.cancel.attack = false;
+    this.cancel.move = false;
+    this.cancel.s1 = false;
+    this.cancel.s2 = false;
+    this.cancel.combo = false;
+    this.cancel.ult = false;
+    this.cancel.item = false;
+    this.isDashing = false;
+    this.playAnim(animName, startFrame);
+    if (allowFlip) {
+      this.flipFromInput();
+      if (world && this.aiFaceLockTarget) {
+        const dx = this.aiFaceLockTarget.baseX - this.baseX;
+        if (Math.abs(dx) > 0.05) this.setFacing(dx > 0 ? 1 : -1);
+      }
+    }
+  }
+
+  endAttack() {
+    this.cancel.move = false;
+    if (this.attackState !== '无' && this.stageGuardTimer <= 0) {
+      this.cancel.attack = false;
+      this.cancel.s1 = false;
+      this.cancel.s2 = false;
+      this.cancel.combo = false;
+      this.cancel.ult = false;
+      this.cancel.item = false;
+      this.armorLevel = this.isSuperArmor ? (this.isShield ? 3 : 2) : 0;
+      this.attackState = '无';
+    }
+  }
+
+  // ==================== COOLDOWNS & RESOURCES ====================
+  setCooldown(type, seconds) {
+    if (type === '一技能') {
+      const v = Math.max(seconds * (1.0 - this.s1CdReduce) - (this.rankedCdBonus || 0), 0.5);
+      this.cd.s1 = v;
+      this.cdMax.s1 = v;
+    } else if (type === '二技能') {
+      const v = Math.max(seconds * (1.0 - this.s2CdReduce) - (this.rankedCdBonus || 0), 0.5);
+      this.cd.s2 = v;
+      this.cdMax.s2 = v;
+    } else if (type === '奥义') {
+      this.cd.ult = clamp(seconds, 0.2, 99.0);
+    } else if (type === '替身') {
+      this.cd.sub = clamp(seconds, 0.5, 99.0);
+      this.cdMax.sub = this.cd.sub;
+    } else if (type === '秘卷') {
+      this.cd.scroll = clamp(seconds, 0.2, 99.0);
+      this.cdMax.scroll = this.cd.scroll;
+    } else if (type === '通灵') {
+      this.cd.summon = Math.max(seconds - this.summonCdReduce, 0.5);
+      this.cdMax.summon = this.cd.summon;
+    }
+  }
+
+  changeUltPoints(delta) {
+    if (this.hitState === '死亡' || this.hp <= 0) return;
+    this.ultPoints = clamp(this.ultPoints + delta, 0, this.maxUltPoints);
+  }
+
+  resetCooldownsAndHeal() {
+    this.hp = this.maxHp;
+    this.hpTrail = this.maxHp;
+    this.cd.sub = 0;
+    this.cd.s1 = 0;
+    this.cd.s2 = 0;
+    this.cd.scroll = 0;
+    this.cd.summon = 0;
+    this.cd.ult = 0;
+    this.s1Hit = false;
+    this.s2Hit = false;
+    this.ultPoints = this.maxUltPoints;
+    this.summonUsedCount = 0;
+    this.summonUsesLeft = this.summonUsesMax;
+    this.summonKey = this.summonQueue[0] || this.summonKey;
+    this._resetProtection();
+  }
+
+  // ==================== MOVEMENT HELPERS ====================
+  dashHorizontal(dist, speed, drag) {
+    this.isDashing = true;
+    this.dashDirX = speed > 0 ? this.facing : -this.facing;
+    this.dashSpeedX = Math.abs(speed);
+    this.dashDrag = drag;
+    this.dashDist = dist;
+    this.dashStartX = this.baseX;
+  }
+
+  hardStop() {
+    this.isDashing = false;
+    this.dashSpeedX = 0;
+    this.dashDrag = 0;
+    this.dashDist = 0;
+    this.dashStartX = this.baseX;
+  }
+
+  startSpeedOverride(vx, vy = vx) {
+    this.isSpeedOverride = true;
+    this.overrideSpeedX = vx;
+    this.overrideSpeedY = vy;
+  }
+
+  stopSpeedOverride() {
+    this.isSpeedOverride = false;
+    this.overrideSpeedX = 0;
+    this.overrideSpeedY = 0;
+  }
+
+  applySpeedBuff(ratio, duration) {
+    const delta = this.moveSpeed * ratio;
+    this.hasteAccum += delta;
+    this.extraSpeed += delta;
+    this.hasteTimer = duration;
+    this.isHasted = true;
+  }
+
+  applyCritBuff(rateBonus, duration) {
+    if (this.critBuffTimer > 0) {
+      this.critRate -= this.critBuffVal;
+    }
+    this.critBuffVal = rateBonus;
+    this.critRate += rateBonus;
+    this.critBuffTimer = duration;
+  }
+
+  jump(height, vel, accel) {
+    this.airHeight += 0.1;
+    this.jumpHeight = height;
+    this.jumpStartY = this.airHeight;
+    this.isJumping = true;
+    this.fallVel = vel;
+    this.jumpAccel = accel;
+  }
+
+  hover(yOffset) {
+    this.jumpAccel = 0;
+    this.fallVel = 0;
+    this.isJumping = true;
+    this.airHeight = yOffset;
+  }
+
+  land() {
+    this.isJumping = false;
+    this.fallVel = 0;
+    this.jumpAccel = 0;
+    this.airHeight = 0;
+  }
+
+  teleportX(d1) {
+    this.baseX = clamp(this.baseX + d1 * this.facing, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+  }
+
+  teleport4Way(d0, d1, d2) {
+    if (this.inputDir.x !== 0 || this.inputDir.y !== 0) {
+      if (this.inputDir.x !== 0) {
+        this.baseX += d1 * this.facing;
+        this.baseY += d2 * this.inputDir.y;
+      } else {
+        this.baseY += d2 * this.inputDir.y;
+      }
+    } else {
+      this.baseX += d0 * this.facing;
+      this.baseY += d2 * this.inputDir.y;
+    }
+    this.baseX = clamp(this.baseX, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+    this.baseY = clamp(this.baseY, WORLD.MAP_Y_MIN, WORLD.MAP_Y_MAX);
+  }
+
+  // ==================== ARMOR, SHIELD & INVINCIBILITY ====================
+  applySuperArmor(time) {
+    this.armorUseGuardTimer = 0.5;
+    this.superArmorTimer = time;
+    this.isSuperArmor = true;
+    if (this.armorLevel < 2) this.armorLevel = 2;
+  }
+
+  endSuperArmor() {
+    if (this.armorLevel <= 2) {
+      this.superArmorTimer = 0;
+      if (!this.isBlocking) {
+        this.isSuperArmor = false;
+        this.armorLevel = 1;
+      }
+    } else {
+      this.isSuperArmor = false;
+      this.superArmorTimer = 0;
+    }
+  }
+
+  startShield(dr) {
+    if (this.hitState !== '无') return;
+    this.isSuperArmor = true;
+    this.isShield = true;
+    this.armorLevel = 3;
+    this.damageReduction = dr;
+  }
+
+  endShield() {
+    this.isSuperArmor = false;
+    this.isShield = false;
+    this.armorLevel = 1;
+    this.damageReduction = 0.0;
+  }
+
+  clearBlock() {
+    if (this.superArmorTimer <= 0) this.isSuperArmor = false;
+    this.isBlocking = false;
+    this.blockCount = 0;
+    this.blockDef = 1.0;
+    if (this.armorLevel < 3 && !this.isShield) this.armorLevel = 1;
+  }
+
+  setInvuln(duration = null) {
+    if (duration == null) {
+      if (this.isInvuln) this.invulnLayers += 1;
+      else {
+        this.invulnLayers = 1;
+        this.isInvuln = true;
+      }
+    } else {
+      if (this.isInvuln) {
+        if (this.invulnTimer <= 0) this.invulnLayers += 1;
+        this.invulnTimer = duration;
+      } else {
+        this.invulnLayers = 1;
+        this.isInvuln = true;
+        this.invulnTimer = duration;
+      }
+    }
+    if (this.isVanished) {
+      this.baseAlpha = 1.0;
+      this.isVanished = false;
+    }
+  }
+
+  setVanish(duration = null) {
+    this.setInvuln(duration);
+    this.isVanished = true;
+    this.baseAlpha = 0.0;
+  }
+
+  endInvuln() {
+    this.invulnLayers -= 1;
+    if (this.invulnLayers <= 0) {
+      this.invulnTimer = 0;
+      this.isInvuln = false;
+      this.invulnLayers = 0;
+      this.isVanished = false;
+      this.baseAlpha = 1.0;
+      if (this.subInvulnTimer <= 0) this.spriteAlpha = 1.0;
+    }
+  }
+
+  // ==================== HIT REACTIONS & PROTECTION ====================
+  _resetProtection() {
+    this.isFirstLaunch = true;
+    this.canBounce = true;
+    this.forceBounce = false;
+    this.protDr = 0.0;
+    this.airProtValue = 0;
+    this.otgProtValue = 0;
+    this.airProtLevel = 0;
+  }
+
+  _onLyingEnd(world) {
+    this.invulnLayers = 1;
+    this.isInvuln = true;
+    this.isAdsorbed = false;
+    this.isDashing = false;
+    this.isKnockedBack = false;
+    this.isJumping = false;
+    this.invulnTimer = 0.0;
+    this.subInvulnTimer = this.wakeInvulnTime;
+    this.attackState = '起身';
+    this.hitState = '无';
+    this.cancel.attack = false;
+    this.cancel.move = false;
+    this.cancel.s1 = false;
+    this.cancel.s2 = false;
+    this.cancel.ult = false;
+    this.cancel.item = false;
+    this.spriteAlpha = 0.5;
+    this._resetProtection();
+    world.onComboReset?.(this.team);
+  }
+
+  updateProtection(dmg, world) {
+    if (world?.trainingNoProt) {
+      this.protDr = 0;
+      this.airProtLevel = 0;
+      this.fallAccel = CHAR_DEFAULTS.BASE_GRAVITY;
+      return;
+    }
+    if (this.hitState === '浮空' || (this.hitState === '抓取' && this.airHeight > 0.1)) {
+      this.airProtValue += dmg;
+    }
+    if (this.hitState === '躺地') {
+      this.otgProtValue += dmg;
+    }
+    this.airProtLevel = Math.floor((10.0 * this.airProtValue) / this.maxHp);
+    this.fallAccel = -(29.0 + this.airProtLevel * 1.0);
+    this.protDr = this.airProtLevel >= 3 ? this.airProtLevel * 0.04 : 0.0;
+  }
+
+  applyDamage(rawDmg, attackerCritRate, attackerCritMult, extraBonus, isUltDamage, attacker, world) {
+    if (this.hitState === '死亡' || this.hp <= 0 || !world.isFighting) return 0;
+
+    const roll = world.rng.rangeInt(0, 100); // 0..99
+    const critDisabled = world.mode === 'training' && world.trainingNoCrit;
+    const isCrit = roll <= attackerCritRate && !critDisabled;
+    const mult = clamp(1.0 + extraBonus, 0.0, 99.0);
+    const protMult = isUltDamage ? 1.0 : 1.0 - this.protDr;
+
+    let dmg = 0;
+    if (!isCrit) {
+      const def = this.blockDef + this.extraDef || 1.0;
+      dmg = Math.trunc((rawDmg * mult * (1.0 - this.damageReduction) * protMult) / def);
+    } else {
+      const def = Math.max(0.1, this.blockDef + this.extraDef);
+      dmg = Math.trunc((rawDmg * attackerCritMult * mult * (1.0 - this.damageReduction) * protMult) / def);
+    }
+    dmg = Math.max(0, dmg);
+
+    this.updateProtection(dmg, world);
+    this.hp = Math.max(0, this.hp - dmg);
+    this.lastHitByUlt = Boolean(isUltDamage || (attacker && attacker.attackState.includes('奥义')));
+    if (attacker) {
+      this.lastAttacker = attacker;
+      attacker.stats.damageDealt += dmg;
+      attacker.stats.hitsLanded += 1;
+    }
+
+    const jitterX = isCrit ? 0 : world.rng.rangeFloat(-1.0, 1.0);
+    const jitterY = isCrit ? 0 : world.rng.rangeFloat(-0.5, 0.5);
+    world.spawnDamageText(this.baseX + jitterX, this.bodyY + 3.5 + jitterY, dmg, isCrit);
+
+    if (this.hp <= 0) {
+      this._die(world);
+    }
+    return dmg;
+  }
+
+  applyHitstun(power, duration, animName) {
+    if (this.canStandUp) this.canStandUp = false;
+    if (duration <= 0 || power < this.armorLevel) return;
+    this.hitstunTimer = duration;
+    this.hitState = '僵直';
+    this.playHitAnim(animName);
+  }
+
+  launch(power, force, animName) {
+    if (this.canStandUp && this.hitState !== '抓取') this.canStandUp = false;
+    if (power < this.armorLevel) return;
+    this.hitState = '浮空';
+    this.canBounce = true;
+    this.playHitAnim(animName);
+    this.airHeight += force / 10.0;
+    this.fallVel = force;
+    if (this.isFirstLaunch) {
+      this.firstLaunchHp = this.hp;
+      this.isFirstLaunch = false;
+    }
+  }
+
+  floatTo(power, height, animName) {
+    if (power < this.armorLevel) return;
+    if (this.canStandUp) this.canStandUp = false;
+    this.hitState = '浮空';
+    this.canBounce = true;
+    this.playHitAnim(animName);
+    this.airHeight = height;
+    this.fallVel = 0.0;
+    if (this.isFirstLaunch) {
+      this.firstLaunchHp = this.hp;
+      this.isFirstLaunch = false;
+    }
+  }
+
+  slamDown(power, force, animName) {
+    if (this.canStandUp && this.hitState !== '抓取') this.canStandUp = false;
+    if (power < this.armorLevel) return;
+    this.hitState = '浮空';
+    this.forceBounce = true;
+    this.canBounce = true;
+    this.playHitAnim(animName);
+    this.fallVel = -2.5 * force;
+    if (this.isFirstLaunch) {
+      this.firstLaunchHp = this.hp;
+      this.isFirstLaunch = false;
+    }
+  }
+
+  grabFixed(height, animName, duration, grabTag, grabDir) {
+    if (this.armorLevel > 2 || duration <= 0) return;
+    this.followGrabOwner = null;
+    this.followGrabVfx = null;
+    this.followGrabTimer = 0;
+    this.grabTimer = duration;
+    this.hitState = '抓取';
+    this.canStandUp = true;
+    this.grabTag = grabTag;
+    this.canBounce = true;
+    this.playHitAnim(animName);
+    this.airHeight = height;
+    if (grabDir === 1) this.facing = -1;
+    else if (grabDir === -1) this.facing = 1;
+    this.fallVel = 0.0;
+  }
+
+  grabFollow(ownerChar, ownerVfx, animName, duration, grabTag, grabDir, offsetX, offsetY) {
+    if (this.armorLevel > 2 || duration <= 0) return;
+    this.followGrabOwner = ownerVfx ? null : ownerChar;
+    this.followGrabVfx = ownerVfx || null;
+    this.followGrabOffsetX = offsetX;
+    this.followGrabOffsetY = offsetY;
+    this.grabTimer = duration;
+    this.followGrabTimer = Math.max(0.05, duration - 0.05);
+    this.hitState = '抓取';
+    this.canStandUp = true;
+    this.grabTag = grabTag;
+    this.canBounce = true;
+    this.playHitAnim(animName);
+    if (ownerVfx) {
+      this.baseX = clamp(ownerVfx.x + offsetX, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+      this.baseY = clamp(ownerVfx.y, WORLD.MAP_Y_MIN, WORLD.MAP_Y_MAX);
+      this.airHeight = Math.max(0, offsetY);
+    }
+    if (grabDir === 1) this.facing = -1;
+    else if (grabDir === -1) this.facing = 1;
+    this.fallVel = 0.0;
+  }
+
+  applyKnockback(type, power, dir, speed, drag) {
+    if (power < this.armorLevel) return;
+    if (type === '水平击退') {
+      this.isDashing = false;
+      this.dashSpeedX = 0;
+      this.dashDirX = dir;
+      this.dashDrag = this.hitState === '浮空' ? drag * CHAR_DEFAULTS.AIR_KB_DRAG_MULT : drag;
+      if (this.isFrozen) {
+        this.dashSpeedX = 0;
+        this.storedKbSpeed = speed;
+      } else {
+        this.dashSpeedX = speed;
+      }
+      this.isKnockedBack = true;
+    } else if (type === '停止' || type === '急停') {
+      this.isDashing = false;
+      this.isKnockedBack = false;
+      this.dashDrag = 0;
+      this.dashSpeedX = 0;
+      this.storedKbSpeed = 0;
+    }
+  }
+
+  applyAdsorb(power, type, targetX, targetY, duration, speed) {
+    if (power < this.armorLevel || !type || type === '暂无') return;
+    if (type === '水平吸附') {
+      this.adsorbTargetX = targetX;
+      this.adsorbTargetY = this.baseY;
+      this.adsorbSpeed = speed;
+      this.adsorbTimer = duration;
+      this.isAdsorbed = true;
+    } else if (type === '中心吸附') {
+      this.adsorbTargetX = targetX;
+      this.adsorbTargetY = targetY;
+      this.adsorbSpeed = speed;
+      this.adsorbTimer = duration;
+      this.isAdsorbed = true;
+    }
+  }
+
+  applyHitstop(t) {
+    if (t <= 0) return;
+    if (!this.isFrozen) {
+      this.isFrozen = true;
+      this.animSpeed = 0;
+      this.hitstopTimer = t;
+    } else if (t > this.hitstopTimer) {
+      this.hitstopTimer = t;
+    }
+  }
+
+  applySelfHitstop(t) {
+    if (t <= 0) return;
+    this.selfHitstopTimer = Math.max(this.selfHitstopTimer, t);
+    this.animSpeed = 0;
+  }
+
+  applyHitFlash(filterName) {
+    const map = {
+      闪白: { color: '#ffffff', amount: 0.7 },
+      闪红: { color: '#ef4444', amount: 0.7 },
+      闪蓝: { color: '#38bdf8', amount: 0.7 },
+      闪黑: { color: '#111827', amount: 0.95 },
+      闪黄: { color: '#fde047', amount: 0.95 },
+      闪灰: { color: '#9ca3af', amount: 0.8 },
+      闪绿: { color: '#22c55e', amount: 0.5 },
+      闪紫: { color: '#a855f7', amount: 0.75 },
+    };
+    const cfg = map[filterName];
+    if (!cfg) return;
+    this.hitFlashTimer = CHAR_DEFAULTS.HIT_FLASH_TIME;
+    this.hitFlashColor = cfg.color;
+    this.hitFlashAmount = cfg.amount;
+  }
+
+  onHitBlockedAndCallback(world) {
+    if (this.blockCount > 0 && this.isBlocking) {
+      this.blockCount -= 1;
+      if (this.blockCount <= 0) this.clearBlock();
+    }
+    if (this.kit?.onDamaged) this.kit.onDamaged(this, world);
+  }
+
+  // ==================== SUBSTITUTION (使用替身 / 替身) ====================
+  useSub(world) {
+    if (
+      this.hitState === '抓取' ||
+      this.hitState === '无' ||
+      this.hitState === '死亡' ||
+      this.isFrozen ||
+      this.ultPoints < 1 ||
+      this.cd.sub > 0
+    ) {
+      return false;
+    }
+    this.cd.sub = Math.max(0.5, this.subCooldownMax);
+    this.cdMax.sub = this.cd.sub;
+    this.ultPoints -= 1;
+    this.stats.subsUsed += 1;
+
+    this.isAdsorbed = false;
+    this.isDashing = false;
+    this.isKnockedBack = false;
+    this.isJumping = false;
+    this.invulnTimer = 0;
+    this.invulnLayers = 1;
+    this.isInvuln = true;
+    this.subInvulnTimer = CHAR_DEFAULTS.WAKE_INVULN_TIME + this.subInvulnExtra;
+    this.attackState = '替身';
+    this.playHitAnim('替身');
+    this.hitState = '无';
+    this.cancel.attack = false;
+    this.cancel.move = false;
+    this.cancel.s1 = false;
+    this.cancel.s2 = false;
+    this.cancel.ult = false;
+    this.cancel.item = false;
+    this.spriteAlpha = 0.5;
+
+    // Spawn substitution smoke + log at old position
+    world.spawnPureVfx('fx_smoke_poof', this.baseX, this.baseY, this.facing, { scale: 1.15, logDecoy: true });
+    world.playSfx('assets/audio/sfx_sub.mp3');
+    world.onComboReset?.(this.team);
+
+    this._resetProtection();
+
+    // Exact displacement: find closest opposing character within X < 10.0 and |dY| <= 3.2
+    let minDist = 100.0;
+    let chosen = null;
+    for (const enemy of world.getEnemiesOf(this)) {
+      if (enemy.isDead) continue;
+      const dx = Math.abs(enemy.baseX - this.baseX);
+      const dy = Math.abs(enemy.baseY - this.baseY);
+      if (dx <= minDist && dy <= CHAR_DEFAULTS.SUB_DETECT_RANGE_Y) {
+        minDist = dx;
+        chosen = enemy;
+      }
+    }
+    if (chosen && minDist < CHAR_DEFAULTS.SUB_DETECT_RANGE_X) {
+      this.baseX = clamp(chosen.baseX - chosen.facing * CHAR_DEFAULTS.SUB_BEHIND_OFFSET, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+      this.baseY = clamp(chosen.baseY, WORLD.MAP_Y_MIN, WORLD.MAP_Y_MAX);
+      this.airHeight = 0;
+      this.facing = chosen.facing;
+    } else {
+      this.airHeight = 0;
+    }
+    return true;
+  }
+
+  // ==================== DEFAULT ACTION DISPATCH ====================
+  useAttack(world, ctx = {}) {
+    if (this.hitState !== '无' || this.isFrozen) return false;
+    return this.kit?.useAttack ? this.kit.useAttack(this, world, ctx) : false;
+  }
+
+  useSkill1(world, ctx = {}) {
+    if (this.hitState !== '无' || this.isFrozen) return false;
+    return this.kit?.useSkill1 ? this.kit.useSkill1(this, world, ctx) : false;
+  }
+
+  useSkill2(world, ctx = {}) {
+    if (this.hitState !== '无' || this.isFrozen) return false;
+    return this.kit?.useSkill2 ? this.kit.useSkill2(this, world, ctx) : false;
+  }
+
+  useSubSkill1(world, ctx = {}) {
+    if (this.hitState !== '无' || this.isFrozen) return false;
+    return this.kit?.useSubSkill1 ? this.kit.useSubSkill1(this, world, ctx) : false;
+  }
+
+  useComboShortcut(world) {
+    if (this.hitState !== '无' || this.isFrozen) return false;
+    return this.kit?.useComboShortcut ? this.kit.useComboShortcut(this, world) : false;
+  }
+
+  useUlt(world, ctx = {}) {
+    if (this.kit?.useUlt) return this.kit.useUlt(this, world, ctx);
+    if (
+      this.ultPoints < this.ultUnlockPoints ||
+      this.hitState !== '无' ||
+      (this.attackState !== '无' && !this.cancel.ult) ||
+      this.isFrozen
+    ) {
+      return false;
+    }
+    this.enterAttackStage('奥义', '奥义', 0, true, world);
+    this.ultPoints = 0;
+    this.land();
+    this.armorLevel = 3;
+    this.stats.ultsUsed += 1;
+    world.triggerUltCutin(this);
+    return true;
+  }
+
+  useScroll(world) {
+    if (this.kit?.useScroll) {
+      const handled = this.kit.useScroll(this, world);
+      if (handled !== null) return handled;
+    }
+    if (
+      this.hitState !== '无' ||
+      (this.attackState !== '无' && !this.cancel.item) ||
+      this.cd.scroll > 0 ||
+      this.isFrozen
+    ) {
+      return false;
+    }
+    this.enterAttackStage('秘卷', '秘卷通灵', 0, true, world);
+    this.armorLevel = 3;
+    this.land();
+    this.hardStop();
+    return world.castScroll(this, this.scrollKey);
+  }
+
+  useSummon(world) {
+    if (
+      this.hitState !== '无' ||
+      (this.attackState !== '无' && !this.cancel.item) ||
+      this.cd.summon > 0 ||
+      this.summonUsesLeft <= 0 ||
+      this.isFrozen
+    ) {
+      return false;
+    }
+    const castKey = this.summonQueue[this.summonUsedCount] || this.summonKey;
+    this.summonUsedCount += 1;
+    this.summonUsesLeft = Math.max(0, this.summonUsesMax - this.summonUsedCount);
+    if (this.summonUsedCount < this.summonQueue.length) {
+      this.summonKey = this.summonQueue[this.summonUsedCount];
+    }
+    this.enterAttackStage('通灵', '秘卷通灵', 0, true, world);
+    this.armorLevel = 3;
+    this.land();
+    this.hardStop();
+    return world.castSummon(this, castKey);
+  }
+
+  _die(world) {
+    if (this.isDead) return;
+    this.isDead = true;
+    this.hitState = '死亡';
+    this.attackState = '无';
+    this.isKnockedBack = false;
+    this.isDashing = false;
+    this.airHeight = 0;
+    this.spriteAlpha = 0.7;
+    this.playHitAnim('死亡');
+    world.onCharacterDeath?.(this);
+  }
+}
+
+
+  /* ===== src/engine/world.js ===== */
+/* src/engine/world.js */
+
+/**
+ * 《HTML火影1.0》Exact Battle World (`战斗通用事件` + `镜头跟随脚本`)
+ * Coordinates characters, HitboxEntity, EffectEntity, PureVfx, Camera, ScreenShake,
+ * TimeStop, DamageText, ComboCounters, Subtitles, and Scrolls/Summons.
+ */
+
+
+
+// Exact screen shake keyframe tables from 战斗通用事件_屏幕抖动
+const SHAKE_SEQUENCES = {
+  单次: {
+    0: [{ zoom: 0.98, t: 0.015 }],
+    1: [{ zoom: 0.96, t: 0.02 }],
+    2: [{ zoom: 0.93, t: 0.036 }],
+    3: [{ zoom: 0.90, t: 0.054 }],
+  },
+  两次: {
+    1: [{ zoom: 0.92, t: 0.036 }, { zoom: 1.0, t: 0.017 }, { zoom: 0.92, t: 0.036 }, { zoom: 1.0, t: 0.017 }],
+    2: [{ zoom: 0.87, t: 0.045 }, { zoom: 1.0, t: 0.034 }, { zoom: 0.92, t: 0.034 }],
+    3: [{ zoom: 0.83, t: 0.054 }, { zoom: 1.0, t: 0.045 }, { zoom: 0.87, t: 0.034 }],
+  },
+  定格: {
+    1: [{ zoom: 0.80, t: 0.072 }, { zoom: 1.0, t: 0.072 }, { zoom: 0.90, t: 0.054 }],
+    2: [{ zoom: 0.70, t: 0.090 }, { zoom: 1.0, t: 0.072 }, { zoom: 0.80, t: 0.072 }, { zoom: 0.75, t: 0.054 }, { zoom: 1.0, t: 0.051 }, { zoom: 0.90, t: 0.054 }],
+    3: [{ zoom: 0.65, t: 0.108 }, { zoom: 1.0, t: 0.085 }, { zoom: 0.80, t: 0.072 }, { zoom: 0.75, t: 0.054 }, { zoom: 1.0, t: 0.034 }, { zoom: 0.90, t: 0.054 }],
+  },
+  上下: {
+    1: [{ dy: 0.30, t: 0.025 }, { dy: -0.30, t: 0.025 }, { dy: -0.20, t: 0.025 }, { dy: 0.20, t: 0.025 }],
+    2: [{ dy: 0.40, t: 0.035 }, { dy: -0.40, t: 0.035 }, { dy: -0.25, t: 0.030 }, { dy: 0.25, t: 0.030 }],
+    3: [{ dy: 0.50, t: 0.050 }, { dy: -0.50, t: 0.050 }, { dy: -0.35, t: 0.040 }, { dy: 0.35, t: 0.040 }],
+  },
+};
+
+class BattleWorld {
+  constructor(opts) {
+    this.timelines = opts.timelines || { characters: {}, vfx: {} };
+    this.mode = opts.mode || 'training'; // 'training' | '1v1_ai' | '1v1_pvp' | '3v3_ai' | '3v3_pvp'
+    this.stageId = opts.stageId || 'konoha';
+    this.rng = createRng(opts.seed ?? 20261215);
+    this.playSfxCb = opts.playSfx || (() => {});
+    this.onDeathCb = opts.onDeath || null;
+
+    this.characters = [];
+    this.hitboxes = [];
+    this.effects = [];
+    this.pureVfx = [];
+    this.damageTexts = [];
+    this.subtitles = [];
+
+    this.isFighting = true;
+    this.roundTimer = WORLD.ROUND_SECONDS;
+    this.battleElapsed = 0;
+
+    // Battle time-stop (奥义/反弹时停)
+    this.battleTimeStop = false;
+    this.timeStopTimer = 0;
+
+    // Training mode toggles (演练模式)
+    this.trainingInfiniteFire = Boolean(opts.trainingInfiniteFire);
+    this.trainingNoProt = Boolean(opts.trainingNoProt);
+    this.trainingNoCrit = Boolean(opts.trainingNoCrit);
+    this.trainingAiEnabled = Boolean(opts.trainingAiEnabled);
+
+    // Combo counters (keyed by attacker slot 'p1' | 'p2')
+    this.combos = {
+      p1: { count: 0, timer: 0 },
+      p2: { count: 0, timer: 0 },
+    };
+
+    // Camera state (镜头跟随脚本)
+    this.camera = {
+      x: 0.0,
+      y: WORLD.CAMERA_MIN_Y,
+      orthoSize: WORLD.CAMERA_ORTHO_SIZE,
+      zoomScale: 1.0,
+      closeup: false,
+      closeupNoClamp: false,
+      closeupTargetX: 0,
+      closeupTargetY: 2.0,
+      closeupSpeed: 20,
+      closeupTimer: 0,
+      closeupZoom: 1.0,
+      closeupZoomSpeed: 20,
+      shakeZoom: 1.0,
+      shakeY: 0.0,
+      zoomShakeQueue: [],
+      yShakeQueue: [],
+      radialBlurTimer: 0,
+      radialBlurStrength: 0,
+    };
+
+    // Global visual overlays (Kamui Space, Ult cut-in banner, Fullscreen Ult Finisher `奥义终结`, Round Intro 1s Countdown, KO Banner, Screen flash)
+    this.kamuiSpaceActive = false;
+    this.screenFlash = { timer: 0, maxTimer: 0, color: '#ffffff', alpha: 0 };
+    this.ultBanner = null; // { name, charName, cutin, team, elapsed, duration }
+    this.ultFinisher = null; // { killerChar, victimChar, artPath, quote, isLowHp, elapsed, duration, shattered }
+    this.roundIntro = null; // { phase: 'countdown'|'fight', round, timer, duration, fightElapsed, fightDuration }
+    this.koBanner = null; // { elapsed, duration, text }
+  }
+
+  startRoundIntro(roundNum = 1, countdownSeconds = 1.0) {
+    this.isFighting = false;
+    this.roundIntro = {
+      phase: 'countdown',
+      round: roundNum,
+      timer: countdownSeconds,
+      duration: countdownSeconds,
+      fightElapsed: 0,
+      fightDuration: 1.35,
+    };
+    this.playSfx('assets/audio/sfx_battle_ready.mp3', 'voice');
+  }
+
+  triggerKoBanner(text = '胜负已分') {
+    this.koBanner = { elapsed: 0, duration: 1.6, text };
+  }
+
+  addCharacter(ch) {
+    this.characters.push(ch);
+  }
+
+  getEnemiesOf(ch) {
+    return this.characters.filter((c) => c.team !== ch.team);
+  }
+
+  findNearestEnemy(ch) {
+    let best = null;
+    let bestD = Infinity;
+    for (const e of this.characters) {
+      if (e.team === ch.team || e.isDead) continue;
+      const d = Math.hypot(e.baseX - ch.baseX, e.baseY - ch.baseY);
+      if (d < bestD) {
+        bestD = d;
+        best = e;
+      }
+    }
+    return best;
+  }
+
+  getVfxTimeline(key) {
+    return this.timelines.vfx?.[key] || null;
+  }
+
+  // ==================== HITBOX & EFFECT SPAWNERS ====================
+  _applyRankedSkillSweep(spec) {
+    if (!spec?.owner?.rankedSkillGroundSweep) return spec;
+    const lbl = spec.label || '';
+    const isSkill =
+      spec.orbType === '一技能' ||
+      spec.orbType === '二技能' ||
+      spec.orbType === '组合技' ||
+      spec.orbType === '技能' ||
+      lbl.includes('技能') ||
+      lbl.includes('组合');
+    if (!isSkill) return spec;
+    const prevRange = Array.isArray(spec.airRange) ? spec.airRange : [0, 6.5];
+    const hasGround = spec.vsGround && spec.vsGround.eff && spec.vsGround.eff !== '无' && spec.vsGround.eff !== '暂无';
+    return {
+      ...spec,
+      airRange: [0, Math.max(prevRange[1] ?? 6.5, 6.5)],
+      vsGround: hasGround ? spec.vsGround : { eff: '击飞', param: 11.5, anim: '空中受击1' },
+    };
+  }
+
+  spawnAttackBox(spec) {
+    const finalSpec = this._applyRankedSkillSweep(spec);
+    const box = new HitboxEntity({ ...finalSpec, kind: 'attack' });
+    this.hitboxes.push(box);
+    return box;
+  }
+
+  spawnGrabBox(spec) {
+    const finalSpec = this._applyRankedSkillSweep(spec);
+    const box = new HitboxEntity({ ...finalSpec, kind: 'grab' });
+    this.hitboxes.push(box);
+    return box;
+  }
+
+  spawnEffect(opts) {
+    const fx = new EffectEntity(opts);
+    this.effects.push(fx);
+    return fx;
+  }
+
+  spawnPureVfx(kind, x, y, facing = 1, extra = {}) {
+    const item = {
+      kind, // e.g. 'fire_pit', 'fire_pit_big', 'wind_field', 'kamui_in', 'kamui_out', 'summon_seal', 'fx_smoke_poof', 'land_dust', 'dash_dust', 'raijin_flash', 'raijin_mark', 'water_puddle', 'ult_bg', 'flash_filter', 'hit_spark'
+      x,
+      y,
+      zOffset: extra.zOffset || 0,
+      facing,
+      scaleX: extra.scaleX ?? extra.scale ?? 1.0,
+      scaleY: extra.scaleY ?? extra.scale ?? 1.0,
+      duration: extra.duration ?? 0.6,
+      elapsed: 0,
+      atlasId: extra.atlasId || 'shared',
+      animKey: extra.animKey || kind,
+      unitySceneKey: extra.unitySceneKey || null,
+      followChar: extra.followChar || null,
+      followCamera: Boolean(extra.followCamera),
+      logDecoy: Boolean(extra.logDecoy),
+      rotation: extra.rotation || 0,
+      color: extra.color || null,
+      label: extra.label || null,
+      alive: true,
+    };
+    this.pureVfx.push(item);
+    return item;
+  }
+
+  spawnDust(type, x, y, facing) {
+    if (type === 'land') {
+      this.spawnPureVfx('fx_land_dust', x, y, facing, { atlasId: 'shared', animKey: 'fx_land_dust', duration: 0.45, scale: 1.15 });
+    } else {
+      this.spawnPureVfx('fx_dash_dust', x, y, facing, { atlasId: 'shared', animKey: 'fx_dash_dust', duration: 0.4, scale: 1.0 });
+    }
+  }
+
+  spawnHitSpark(vfxType, param, x, y, dir) {
+    const colorMap = {
+      斩击: '#fef08a',
+      打击: '#fb923c',
+      属性: param === 2 ? '#38bdf8' : param === 3 ? '#60a5fa' : param === 4 ? '#a855f7' : '#f97316',
+      自定义: '#38bdf8',
+    };
+    this.spawnPureVfx('hit_spark', x, y, dir, {
+      atlasId: 'shared',
+      animKey: 'fx_hit_spark',
+      duration: 0.28,
+      scale: param >= 3 ? 1.3 : 1.0,
+      rotation: this.rng.rangeFloat(0, Math.PI * 2),
+      color: colorMap[vfxType] || '#fde047',
+    });
+  }
+
+  spawnDamageText(x, y, dmg, isCrit) {
+    this.damageTexts.push({
+      x,
+      y,
+      dmg,
+      isCrit,
+      elapsed: 0,
+      duration: isCrit ? 0.85 : 0.65,
+      vy: isCrit ? 2.8 : 2.1,
+    });
+  }
+
+  showSubtitle(text, duration = 1.8) {
+    this.subtitles.push({ text, elapsed: 0, duration });
+    if (this.subtitles.length > 3) this.subtitles.shift();
+  }
+
+  triggerUltCutin(ch, customTitle = null, customCutin = null) {
+    this.ultBanner = {
+      name: customTitle || ch.config?.ultName || ch.config?.name || '奥义',
+      charName: ch.config?.name || '',
+      cutin: customCutin || ch.config?.cutin || ch.config?.portrait,
+      team: ch.team,
+      elapsed: 0,
+      duration: 1.4,
+    };
+    this.playSfx('assets/audio/sfx_ult_shatter.mp3');
+  }
+
+  triggerUltFinisher(killer, victim) {
+    const finishers = killer.config?.finishers || [];
+    let chosen = null;
+    // Check character-specific Easter Egg finisher first (e.g. 秽土扉间终结鹰佐!)
+    const easterEggs = killer.config?.easterFinishers || [];
+    for (const egg of easterEggs) {
+      if (egg.vs === victim?.charId) {
+        chosen = egg;
+        break;
+      }
+    }
+    if (!chosen && finishers.length > 0) {
+      chosen = this.rng.pick(finishers);
+    }
+    const isLowHp = killer.hp <= killer.maxHp * 0.2;
+    this.ultFinisher = {
+      killerSlot: killer.slot,
+      killerName: killer.config?.name || killer.charId,
+      artPath: chosen?.art || killer.config?.finisherArt || killer.config?.cutin,
+      quote: chosen?.quote || '胜负已分！',
+      isLowHp,
+      elapsed: 0,
+      duration: 3.9,
+      done: false,
+    };
+    this.triggerScreenFlash('#ffffff', 0.85, 0.35);
+    if (isLowHp) {
+      this.playSfx('assets/audio/sfx_ult_shatter.mp3', 'sfx');
+    } else {
+      this.playSfx('assets/audio/sfx_start.mp3', 'sfx');
+    }
+    const voicePath = chosen?.voice || killer.config?.audio?.ult;
+    if (voicePath) {
+      this.playSfx(voicePath, 'voice');
+    }
+  }
+
+  skipUltFinisher() {
+    if (this.ultFinisher && this.ultFinisher.elapsed >= 0.85) {
+      this.ultFinisher.elapsed = this.ultFinisher.duration;
+      this.ultFinisher.done = true;
+    }
+  }
+
+  triggerScreenFlash(color = '#ffffff', alpha = 0.6, duration = 0.22) {
+    this.screenFlash = { timer: duration, maxTimer: duration, color, alpha };
+  }
+
+  triggerRadialBlur(strength = 3.0, duration = 0.5) {
+    this.camera.radialBlurStrength = strength;
+    this.camera.radialBlurTimer = Math.max(this.camera.radialBlurTimer, duration);
+  }
+
+  triggerTimeStop(caster, duration, extraFreeze = 0) {
+    this.battleTimeStop = true;
+    this.timeStopTimer = Math.max(this.timeStopTimer, duration);
+    for (const enemy of this.getEnemiesOf(caster)) {
+      if (!enemy.isDead) {
+        enemy.applyHitstop(duration + extraFreeze);
+      }
+    }
+  }
+
+  triggerCameraCloseup(x, y, speed, duration, zoomScale, zoomSpeed, noClamp = false) {
+    this.camera.closeup = true;
+    this.camera.closeupNoClamp = noClamp;
+    this.camera.closeupTargetX = x;
+    this.camera.closeupTargetY = y;
+    this.camera.closeupSpeed = speed;
+    this.camera.closeupTimer = duration;
+    this.camera.closeupZoom = zoomScale;
+    this.camera.closeupZoomSpeed = zoomSpeed;
+  }
+
+  restoreCamera() {
+    this.camera.closeup = false;
+    this.camera.closeupTimer = 0;
+    this.camera.closeupZoom = 1.0;
+  }
+
+  triggerScreenShake(type, param = 1) {
+    const table = SHAKE_SEQUENCES[type];
+    if (!table) return;
+    const seq = table[param] || table[1];
+    if (!seq) return;
+    if (type === '上下') {
+      this.camera.yShakeQueue = seq.map((s) => ({ ...s }));
+    } else if (this.camera.zoomShakeQueue.length === 0) {
+      this.camera.zoomShakeQueue = seq.map((s) => ({ ...s }));
+    }
+  }
+
+  playSfx(path, channel = 'sfx') {
+    if (path) this.playSfxCb(path, channel);
+  }
+
+  playHitSfxByVfx(vfxType, power) {
+    if (vfxType === '斩击') this.playSfx('assets/audio/ts_1a_hit.mp3');
+    else if (power >= 1) this.playSfx('assets/audio/wm_2a_hit.mp3');
+    else this.playSfx('assets/audio/wm_1a_hit.mp3');
+  }
+
+  onHitCombo(attacker, victim) {
+    const slot = attacker.slot;
+    const c = this.combos[slot];
+    if (!c) return;
+    c.count += 1;
+    c.timer = 2.6;
+    if (c.count > attacker.stats.maxCombo) attacker.stats.maxCombo = c.count;
+  }
+
+  onComboReset(victimTeam) {
+    const attackerSlot = victimTeam === '敌方' ? 'p1' : 'p2';
+    this.combos[attackerSlot].count = 0;
+    this.combos[attackerSlot].timer = 0;
+  }
+
+  onCharacterDeath(ch) {
+    if (this.onDeathCb) this.onDeathCb(ch);
+  }
+
+  castScroll(ch, scrollKey) {
+    return castScrollEffect(ch, scrollKey, this);
+  }
+
+  castSummon(ch, summonKey) {
+    return castSummonEffect(ch, summonKey, this);
+  }
+
+  // ==================== FIXED-STEP WORLD UPDATE ====================
+  step(dt, inputsBySlot) {
+    this.battleElapsed += dt;
+
+    // 0. Round Intro 1-second Countdown (`准备` -> `战斗开始！`)
+    if (this.roundIntro) {
+      if (this.roundIntro.phase === 'countdown') {
+        this.isFighting = false;
+        this.roundIntro.timer -= dt;
+        if (this.roundIntro.timer <= 0) {
+          this.roundIntro.timer = 0;
+          this.roundIntro.phase = 'fight';
+          this.roundIntro.fightElapsed = 0;
+          this.isFighting = true;
+          this.playSfx('assets/audio/sfx_battle_start.mp3', 'voice');
+          this.triggerScreenFlash('#fef08a', 0.25, 0.16);
+        }
+      } else if (this.roundIntro.phase === 'fight') {
+        this.roundIntro.fightElapsed += dt;
+        if (this.roundIntro.fightElapsed >= this.roundIntro.fightDuration) {
+          this.roundIntro = null;
+        }
+      }
+    }
+    if (this.koBanner) {
+      this.koBanner.elapsed += dt;
+      if (this.koBanner.elapsed >= this.koBanner.duration) this.koBanner = null;
+    }
+
+    // 1. Battle time-stop countdown
+    if (this.battleTimeStop) {
+      this.timeStopTimer -= dt;
+      if (this.timeStopTimer <= 0) {
+        this.timeStopTimer = 0;
+        this.battleTimeStop = false;
+      }
+    }
+
+    // 2. Round timer (pauses during training or battle time-stop)
+    if (this.isFighting && this.mode !== 'training' && !this.battleTimeStop) {
+      this.roundTimer = Math.max(0, this.roundTimer - dt);
+    }
+
+    // 3. Process combat inputs: matches Unity `Input.GetKey` continuous hold + 230ms buffer + anti-ghosting combo!
+    if (this.isFighting) {
+      for (const ch of this.characters) {
+        if (ch.isDead) continue;
+        const inp = inputsBySlot[ch.slot];
+        if (!inp) continue;
+        ch.inputDir.x = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+        ch.inputDir.y = (inp.up ? 1 : 0) - (inp.down ? 1 : 0);
+        ch.dirBufferX = inp.dirBufferX || 0;
+        ch.dirJustPressedX = inp.dirJustPressedX || 0;
+        ch._consumeDirBuffer = inp.consumeDirBuffer || null;
+
+        const jp = inp.justPressed || {};
+        const held = inp.held || {};
+        const buf = inp.buffered || {};
+        const consume = inp.consume || (() => {});
+        const slidePair = inp.slidePair || null;
+
+        const want = (a) => Boolean(jp[a] || buf[a] || held[a]);
+        const fresh = (a) => Boolean(jp[a] || buf[a]);
+        const ctxFor = (a) => ({
+          isFresh: fresh(a),
+          justPressed: Boolean(jp[a]),
+          held: Boolean(held[a]),
+          buffered: Boolean(buf[a]),
+          slidePair,
+        });
+
+        if (want('sub') && ch.useSub(this)) consume('sub');
+        if (fresh('combo') && ch.useComboShortcut(this)) consume('combo');
+        if (want('ultimate') && ch.useUlt(this, ctxFor('ultimate'))) consume('ultimate');
+        if (want('subSkill') && ch.useSubSkill1(this, ctxFor('subSkill'))) consume('subSkill');
+        if (fresh('scroll') && ch.useScroll(this)) consume('scroll');
+        if (fresh('summon') && ch.useSummon(this)) consume('summon');
+        if (want('skill1') && ch.useSkill1(this, ctxFor('skill1'))) consume('skill1');
+        if (want('skill2') && ch.useSkill2(this, ctxFor('skill2'))) consume('skill2');
+        if (want('attack') && ch.useAttack(this, ctxFor('attack'))) consume('attack');
+      }
+    }
+
+    // 4. Update all characters
+    for (const ch of this.characters) {
+      ch.update(dt, this, inputsBySlot[ch.slot]);
+    }
+
+    // 5. Update attack effects (projectiles, clones, summons, scrolls)
+    for (const fx of this.effects) {
+      if (fx.alive) fx.update(dt, this);
+    }
+    this.effects = this.effects.filter((fx) => fx.alive);
+
+    // 6. Update hitboxes (Attack_Update)
+    for (const hb of this.hitboxes) {
+      if (hb.alive) hb.update(dt, this);
+    }
+    this.hitboxes = this.hitboxes.filter((hb) => hb.alive);
+
+    // 7. Update pure VFX
+    for (const pv of this.pureVfx) {
+      pv.elapsed += dt;
+      if (pv.followChar && !pv.followChar.isDead) {
+        pv.x = pv.followChar.baseX;
+        pv.y = pv.followChar.baseY;
+      }
+      if (pv.elapsed >= pv.duration) pv.alive = false;
+    }
+    this.pureVfx = this.pureVfx.filter((pv) => pv.alive);
+
+    // 8. Update floating damage numbers, subtitles, combos, overlays
+    for (const d of this.damageTexts) {
+      d.elapsed += dt;
+      d.y += d.vy * dt;
+      d.vy *= Math.max(0, 1 - 3.0 * dt);
+    }
+    this.damageTexts = this.damageTexts.filter((d) => d.elapsed < d.duration);
+
+    for (const s of this.subtitles) s.elapsed += dt;
+    this.subtitles = this.subtitles.filter((s) => s.elapsed < s.duration);
+
+    for (const slot of ['p1', 'p2']) {
+      const c = this.combos[slot];
+      if (c.timer > 0) {
+        c.timer -= dt;
+        // Also reset combo if opponent returned to neutral standing
+        const opp = this.characters.find((x) => x.slot !== slot);
+        if (c.timer <= 0 || (opp && opp.hitState === '无' && opp.attackState !== '替身' && c.timer < 2.2)) {
+          c.count = 0;
+          c.timer = 0;
+        }
+      }
+    }
+
+    if (this.screenFlash.timer > 0) {
+      this.screenFlash.timer = Math.max(0, this.screenFlash.timer - dt);
+    }
+    if (this.ultBanner) {
+      this.ultBanner.elapsed += dt;
+      if (this.ultBanner.elapsed >= this.ultBanner.duration) this.ultBanner = null;
+    }
+    if (this.ultFinisher && !this.ultFinisher.done) {
+      this.ultFinisher.elapsed += dt;
+      if (this.ultFinisher.elapsed >= this.ultFinisher.duration) {
+        this.ultFinisher.done = true;
+      }
+    }
+
+    // 9. Update Camera (镜头跟随脚本)
+    this._updateCamera(dt);
+  }
+
+  _updateCamera(dt) {
+    const cam = this.camera;
+    const p1 = this.characters.find((c) => c.slot === 'p1');
+    const p2 = this.characters.find((c) => c.slot === 'p2');
+
+    if (cam.closeup) {
+      const step = cam.closeupSpeed * dt;
+      cam.x = moveTowards(cam.x, cam.closeupTargetX, step);
+      cam.y = moveTowards(cam.y, cam.closeupTargetY, step);
+      if (!cam.closeupNoClamp) {
+        cam.x = clamp(cam.x, WORLD.MAP_X_MIN + WORLD.CAMERA_WIDTH_X - 4, WORLD.MAP_X_MAX - WORLD.CAMERA_WIDTH_X + 4);
+      }
+      cam.zoomScale = moveTowards(cam.zoomScale, cam.closeupZoom, cam.closeupZoomSpeed * dt * 0.12);
+      cam.closeupTimer -= dt;
+      if (cam.closeupTimer <= 0) {
+        cam.closeup = false;
+      }
+    } else if (p1) {
+      // Exact 镜头跟随脚本_Update formula (with slight midpoint awareness in 2P)
+      let targetX = p1.baseX + p1.facing * WORLD.CAMERA_LOOKAHEAD_X;
+      if (this.mode.includes('pvp') && p2 && !p2.isDead) {
+        targetX = (p1.baseX + p2.baseX) * 0.5;
+      }
+      const clampedX = clamp(
+        targetX,
+        WORLD.MAP_X_MIN + WORLD.CAMERA_WIDTH_X,
+        WORLD.MAP_X_MAX - WORLD.CAMERA_WIDTH_X,
+      );
+      const clampedY = clamp(p1.baseY + WORLD.CAMERA_OFFSET_Y, WORLD.CAMERA_MIN_Y, WORLD.CAMERA_MAX_Y);
+      const lerpT = Math.min(1, WORLD.CAMERA_SMOOTH_SPEED * dt);
+      cam.x += (clampedX - cam.x) * lerpT;
+      cam.y += (clampedY - cam.y) * lerpT;
+      cam.zoomScale = moveTowards(cam.zoomScale, 1.0, 4.0 * dt);
+    }
+
+    // Process zoom shake queue
+    if (cam.zoomShakeQueue.length > 0) {
+      const cur = cam.zoomShakeQueue[0];
+      cam.shakeZoom = cur.zoom;
+      cur.t -= dt;
+      if (cur.t <= 0) cam.zoomShakeQueue.shift();
+    } else {
+      cam.shakeZoom = 1.0;
+    }
+
+    // Process Y-offset shake queue
+    if (cam.yShakeQueue.length > 0) {
+      const cur = cam.yShakeQueue[0];
+      cam.shakeY = cur.dy;
+      cur.t -= dt;
+      if (cur.t <= 0) cam.yShakeQueue.shift();
+    } else {
+      cam.shakeY = 0.0;
+    }
+
+    if (cam.radialBlurTimer > 0) {
+      cam.radialBlurTimer = Math.max(0, cam.radialBlurTimer - dt);
+    }
+
+    cam.orthoSize = WORLD.CAMERA_ORTHO_SIZE * cam.zoomScale * cam.shakeZoom;
+  }
+}
+
+
+  /* ===== src/engine/ai.js ===== */
+/* src/engine/ai.js */
+
+/**
+ * 《HTML火影1.0》超影·绝影极智 AI 控制器
+ * 核心策略：
+ * 1. 威胁值分级系统 (threatScore 0~100)：绝不乱反应普通平A（1A/2A 威胁值低）；对最远 18 身位的技能/飞行物/抓取/通灵触发虚化/弹反/金刚体顶技或锐利错轴躲技+反手抓后摇。
+ * 2. 帧级取消窗与零吞指令门禁：高难度下实时监听 cancel.* 窗口、虚化反打、神威抓取、飞雷神标记与对手无敌结束首帧，零延迟接招，绝不在不可取消帧浪费指令。
+ * 3. 被拿起手主动拖替身时间差：血量健康时故意吃 1.35s~2.15s 硬直或拖到黄保护/对手替身快好再替，打出替身 CD 优势。
+ * 4. 透视玩家替身时间 + 不漏后摇假动作拉扯 + 防掉连段守卫：提前 2.4s 进入骗替节奏；对手没替身时全力追打压墙角打满高伤连段（并在红保护 airProtLevel>=3 时及时收手控中场打起身）。
+ * 5. 三角色核心机制全拉满：
+ *    - 死二：1A→2A 远程苦无骗替（绝不 3A 送脸）+ 全屏飞雷神标记瞬移抓无敌结束/抓后摇 + 二接一分身脱身；
+ *    - 鹰佐：二技能三段中场瞬移拉扯 + 追踪雷球 + 二接一无敌抓取破霸体/打反手 + 天照无缝接全套技能；
+ *    - 白面具：虚化闪现反打 + 神威抓取秒接火龙卷组合技 + 4A 神威位移回中场 + 宇智波反弹精准防反。
+ * 6. 精准奥义门禁 + 主动技能蹭豆开大：区分角色奥义出伤快慢与能否接技，支持先放脱手一技能再无缝开大蹭查克拉。
+ * 7. 严格反霸体纪律：识别霸体状态，仅用「散」或真抓取破霸体，破不了时拉扯走位拖完霸体，绝不乱交技能。
+ */
+
+const AI_DIFFICULTIES = Object.freeze([
+  { level: 0, name: '简单', thinkInterval: 0.34, commitTime: 0.10, subProb: 0.0, subInterval: 999.0, faceLock: false, react: 0.0, spacing: 0.0 },
+  { level: 1, name: '普通', thinkInterval: 0.18, commitTime: 0.10, subProb: 0.55, subInterval: 0.90, faceLock: false, react: 0.28, spacing: 0.20 },
+  { level: 2, name: '困难', thinkInterval: 0.08, commitTime: 0.07, subProb: 0.76, subInterval: 0.42, faceLock: true, react: 0.65, spacing: 0.60 },
+  { level: 3, name: '超影', thinkInterval: 0.03, commitTime: 0.04, subProb: 0.92, subInterval: 0.16, faceLock: true, react: 0.92, spacing: 0.90 },
+  { level: 4, name: '绝影·极智', thinkInterval: 0.016, commitTime: 0.025, subProb: 0.98, subInterval: 0.06, faceLock: true, react: 1.0, spacing: 1.0 },
+]);
+
+// Character long-range poke & sub-bait spacing profiles (exact world units)
+const SPACING_PROFILES = Object.freeze({
+  edo_tobirama: {
+    optMin: 6.8, optMax: 13.4,
+    baitMin: 6.4, baitMax: 11.4,     // ~1 body-length 2A kunai + S1 clone sub-bait band
+    pokeRange: 17.5, s2Range: 14.5, ultPostFollowRange: 8.5,
+  },
+  taka_sasuke: {
+    optMin: 7.8, optMax: 14.8,
+    baitMin: 7.2, baitMax: 13.2,     // ~1 body-length S1 Chidori Spear + S2-3 vanish band
+    pokeRange: 18.5, s2Range: 14.0, ultPostFollowRange: 8.8,
+  },
+  white_mask: {
+    optMin: 7.4, optMax: 13.8,
+    baitMin: 6.8, baitMax: 12.4,     // ~1 body-length 4A Kamui warp + S1 Fire Tornado band
+    pokeRange: 16.0, s2Range: 12.0, ultPostFollowRange: 7.5,
+  },
+});
+
+// Exact per-character Ultimate speed, safe sub CD threshold, and post-ult follow-up capability
+const ULT_PROFILES = Object.freeze({
+  white_mask: {
+    minSafeSubCd: 6.5,       // 外道魔像动画长、出伤慢，必须确保玩家6.5秒内无替身！
+    followUpSafeSubCd: 99.0, // 出伤慢不可接技能
+    killHp: 3400,
+    canFollowUp: false,
+  },
+  edo_tobirama: {
+    minSafeSubCd: 5.5,       // 互乘起爆符出伤偏慢，需5.5秒以上无替身安全窗
+    followUpSafeSubCd: 99.0, // 不可稳定接技能
+    killHp: 3400,
+    canFollowUp: false,
+  },
+  taka_sasuke: {
+    minSafeSubCd: 4.2,       // 天照抓取快、出伤快
+    followUpSafeSubCd: 5.4,  // 大招打完接技能时仍确保玩家无替身
+    killHp: 3400,
+    canFollowUp: true,       // 天照后可稳定接一技能/二技能/通灵/秘卷
+  },
+});
+
+const SCROLL_LETHAL_DMG = Object.freeze({
+  散: 540,
+  八连臭火: 500,
+  八连火: 500,
+  霸体: 0,
+  反: 0,
+});
+
+const SUMMON_LETHAL_DMG = Object.freeze({
+  熊猫: 300,
+  贝壳: 420,
+  大象: 600,
+});
+
+class AIController {
+  constructor(difficultyLevel = 4) {
+    this.setDifficulty(difficultyLevel);
+    this.aiState = '拉扯'; // '待机' | '拉扯' | '追击' | '攻击' | '走位'
+    this.thinkTimer = 0;
+    this.commitTimer = 0;
+    this.subCheckTimer = 0;
+    this.strafeDirY = 1;
+
+    // Pure reactive & timing-gap state (ZERO predictive extrapolation)
+    this._prevTargetSubCd = 0;
+    this._prevTargetInvuln = false;
+    this._invulnJustEndedTimer = 0;
+    this._targetJustSubbedTimer = 0;
+    this._postSubRecatchArmed = false;
+    this._postSubCounterTimer = 0;
+    this._dodgeTimer = 0;
+    this._reactCooldown = 0;
+    this._postUltFollowupTimer = 0;
+    this._footsieWeaveTimer = 0;
+
+    // Sub-stall timing gap (拖替身时间差)
+    this._inHitstunTime = 0;
+    this._subStallTarget = 1.6;
+
+    // Continuous micro-feint & zero-recovery 1A feint state (绝不站着不动)
+    this._feintOscTimer = 0;
+    this._feintOscDir = 1;
+    this._feint1ACooldown = 0;
+  }
+
+  setDifficulty(level) {
+    const idx = Math.max(0, Math.min(AI_DIFFICULTIES.length - 1, level | 0));
+    this.rankedScore = null;
+    this.cfg = { ...AI_DIFFICULTIES[idx], reactCd: 0.24, threatThreshold: 60 };
+  }
+
+  /**
+   * Ranked Mode: AI intelligence scales strictly at EVERY +100 integer score threshold (0..4000, default 2400).
+   */
+  setRankedScore(score) {
+    const clamped = Math.max(0, Math.min(4000, Number(score) || 2400));
+    const step = Math.floor(clamped / 100); // Integer 100-point tier: 24 at 2400, 25 at 2500 ... 40 at 4000
+    this.rankedScore = clamped;
+    // Normalized progression: 0.0 at 2400 -> 1.0 at 4000 (and smoothly scales below 2400 down to 0)
+    const tAbove = Math.max(0, Math.min(1, (step - 24) / 16));
+    const tBelow = step < 24 ? Math.max(0, step / 24) : 1.0;
+
+    if (step >= 24) {
+      this.cfg = {
+        level: step >= 28 ? 4 : 3,
+        name: `排位${step * 100}`,
+        rankedStep: step,
+        thinkInterval: Number((0.064 - 0.052 * tAbove).toFixed(4)),   // 0.064s @2400 -> 0.012s @4000
+        commitTime: Number((0.056 - 0.040 * tAbove).toFixed(4)),      // 0.056s @2400 -> 0.016s @4000
+        subProb: Number((0.82 + 0.17 * tAbove).toFixed(3)),           // 0.82   @2400 -> 0.99   @4000
+        subInterval: Number((0.24 - 0.20 * tAbove).toFixed(3)),       // 0.24s  @2400 -> 0.04s  @4000
+        faceLock: true,
+        react: Number((0.76 + 0.24 * tAbove).toFixed(3)),             // 0.76   @2400 -> 1.00   @4000
+        spacing: Number((0.76 + 0.24 * tAbove).toFixed(3)),           // 0.76   @2400 -> 1.00   @4000
+        reactCd: Number((0.36 - 0.22 * tAbove).toFixed(3)),           // 0.36s  @2400 -> 0.14s  @4000
+        threatThreshold: Math.round(64 - 8 * tAbove),                 // 64     @2400 -> 56     @4000
+      };
+    } else {
+      this.cfg = {
+        level: step >= 18 ? 3 : step >= 10 ? 2 : 1,
+        name: `排位${step * 100}`,
+        rankedStep: step,
+        thinkInterval: Number((0.18 - 0.116 * tBelow).toFixed(4)),
+        commitTime: Number((0.10 - 0.044 * tBelow).toFixed(4)),
+        subProb: Number((0.50 + 0.32 * tBelow).toFixed(3)),
+        subInterval: Number((0.75 - 0.51 * tBelow).toFixed(3)),
+        faceLock: step >= 12,
+        react: Number((0.28 + 0.48 * tBelow).toFixed(3)),
+        spacing: Number((0.25 + 0.51 * tBelow).toFixed(3)),
+        reactCd: Number((0.55 - 0.19 * tBelow).toFixed(3)),
+        threatThreshold: 64,
+      };
+    }
+  }
+
+  _isSummonReady(ch) {
+    return ch.cd.summon <= 0 && (ch.summonUsesLeft ?? 3) > 0;
+  }
+
+  _getProfile(ch) {
+    return SPACING_PROFILES[ch.charId] || SPACING_PROFILES.white_mask;
+  }
+
+  _getUltProfile(ch) {
+    const base = ULT_PROFILES[ch.charId] || ULT_PROFILES.white_mask;
+    if (ch.rankedUltNoRecovery) {
+      return {
+        ...base,
+        minSafeSubCd: Math.min(base.minSafeSubCd, 3.2),
+        followUpSafeSubCd: 3.8,
+        canFollowUp: true,
+      };
+    }
+    return base;
+  }
+
+  /**
+   * Exact engine cancelability gate: never waste a decision/cooldown on a locked frame!
+   */
+  _canEmitAction(ch, action) {
+    if (!action) return false;
+    if (ch.hitState !== '无') return false;
+    const idle = ch.attackState === '无';
+    const c = ch.cancel || {};
+    switch (action) {
+      case 'attack':
+        return idle || Boolean(c.attack) || ch.specialForm === '虚化' || (ch.kitState?.kamuiGrabTimer ?? 0) > 0;
+      case 'skill1':
+        return idle || Boolean(c.s1) || Boolean(c.combo) || (ch.kitState?.kamuiGrabTimer ?? 0) > 0;
+      case 'skill2':
+        return idle || Boolean(c.s2) || Boolean(c.combo);
+      case 'ultimate':
+        return idle || Boolean(c.ult);
+      case 'scroll':
+      case 'summon':
+        return idle || Boolean(c.item);
+      default:
+        return idle;
+    }
+  }
+
+  _updateReactiveTimers(ch, target, dt, world) {
+    // Detect player just used substitution (exact sub CD jump)
+    if (target.cd.sub > this._prevTargetSubCd + 2.0) {
+      this._targetJustSubbedTimer = 1.35;
+      this._postSubRecatchArmed = true;
+    }
+    this._prevTargetSubCd = target.cd.sub;
+
+    // Detect exact frame when opponent invulnerability ends (post-sub or red-protection wakeup!)
+    const curInvuln = Boolean(target.isInvuln);
+    if (this._prevTargetInvuln && !curInvuln) {
+      this._invulnJustEndedTimer = 0.35;
+    } else if (this._invulnJustEndedTimer > 0) {
+      this._invulnJustEndedTimer = Math.max(0, this._invulnJustEndedTimer - dt);
+    }
+    this._prevTargetInvuln = curInvuln;
+
+    // Track continuous hitstun duration for sub-CD timing gap (拖替身时间差)
+    if (ch.hitState !== '无' && ch.hitState !== '死亡') {
+      if (this._inHitstunTime === 0) {
+        this._subStallTarget = 1.35 + (world.rng ? world.rng.next() * 0.8 : 0.4);
+      }
+      this._inHitstunTime += dt;
+    } else {
+      this._inHitstunTime = 0;
+    }
+
+    // Track if AI just finished casting Ultimate (only useful for characters that can follow up!)
+    if (ch.attackState === '奥义' && this._getUltProfile(ch).canFollowUp) {
+      this._postUltFollowupTimer = 1.5;
+    } else if (this._postUltFollowupTimer > 0) {
+      this._postUltFollowupTimer = Math.max(0, this._postUltFollowupTimer - dt);
+    }
+
+    if (this._targetJustSubbedTimer > 0) {
+      this._targetJustSubbedTimer = Math.max(0, this._targetJustSubbedTimer - dt);
+      if (this._targetJustSubbedTimer <= 0) this._postSubRecatchArmed = false;
+    }
+    if (this._postSubCounterTimer > 0) this._postSubCounterTimer = Math.max(0, this._postSubCounterTimer - dt);
+    if (this._dodgeTimer > 0) this._dodgeTimer = Math.max(0, this._dodgeTimer - dt);
+    if (this._reactCooldown > 0) this._reactCooldown = Math.max(0, this._reactCooldown - dt);
+    if (this._feint1ACooldown > 0) this._feint1ACooldown = Math.max(0, this._feint1ACooldown - dt);
+
+    this._footsieWeaveTimer -= dt;
+    if (this._footsieWeaveTimer <= 0) {
+      this._footsieWeaveTimer = 0.42;
+      this.strafeDirY = -this.strafeDirY;
+    }
+
+    this._feintOscTimer -= dt;
+    if (this._feintOscTimer <= 0) {
+      this._feintOscTimer = 0.20;
+      this._feintOscDir = -this._feintOscDir;
+    }
+  }
+
+  /**
+   * Threat-Scored Real-Time Detection (威胁值系统 0~100):
+   * - Basic normals (1A/2A): score 18~24 -> NEVER triggers panic/scroll/summon/skill reaction!
+   * - Heavy normals (3A~5A): score 35 -> still below defensive burn threshold (60).
+   * - Skills / Projectiles (up to 18u): score 68~82 -> triggers iframe/parry/Vajra crouch armor/sharp Y-sidestep!
+   * - Grabs / Combos / Summons / Scrolls / Ultimates: score 88~100 -> instant high-priority defense!
+   */
+  _detectIncomingThreat(ch, target, world) {
+    let score = 0;
+    let imminent = false;
+    let isGrabThreat = false;
+    let threatY = target.baseY;
+    let threatDist = 999;
+
+    // 1. Live enemy attack hitboxes
+    for (const hb of world.hitboxes || []) {
+      if (!hb.alive || hb.team === ch.team) continue;
+      const dx = Math.abs(hb.x - ch.baseX);
+      const dy = Math.abs(hb.y - ch.baseY);
+      const reachX = hb.w * 0.5 + 3.6;
+      const reachY = hb.h * 0.5 + 1.4;
+      if (dx <= reachX && dy <= reachY) {
+        const lbl = hb.label || '';
+        const isNormalBox = lbl.startsWith('普攻') || hb.orbType === '普攻';
+        let boxScore = isNormalBox ? 22 : 76;
+        if (hb.kind === 'grab' || (hb.power && hb.power >= 2)) {
+          boxScore = Math.max(boxScore, 88);
+          if (hb.kind === 'grab' || hb.power >= 3) isGrabThreat = true;
+        }
+        if (lbl.includes('奥义') || hb.orbType === '奥义') {
+          boxScore = 100;
+          isGrabThreat = true;
+        }
+        if (hb.orbType === '通灵' || hb.orbType === '秘卷') {
+          boxScore = Math.max(boxScore, 84);
+        }
+        if (boxScore > score) {
+          score = boxScore;
+          threatY = hb.y;
+        }
+        if (boxScore >= 60 && dx <= hb.w * 0.5 + 2.6) imminent = true;
+        threatDist = Math.min(threatDist, dx);
+      }
+    }
+
+    // 2. Live enemy projectiles / summons / scroll effects moving toward AI
+    for (const fx of world.effects || []) {
+      if (!fx.alive || fx.team === ch.team) continue;
+      const dx = Math.abs(fx.x - ch.baseX);
+      const dy = Math.abs(fx.y - ch.baseY);
+      const comingToward = (ch.baseX - fx.x) * fx.facing >= -1.5;
+      if (comingToward && dx <= 12.5 && dy <= 2.3) {
+        const fxScore = fx.animName === '普攻苦无' ? 32 : 78;
+        if (fxScore > score) {
+          score = fxScore;
+          threatY = fx.y;
+        }
+        if (fxScore >= 60 && dx <= 7.8) imminent = true;
+        threatDist = Math.min(threatDist, dx);
+      }
+    }
+
+    // 3. Real-time read of player's committed attack / skill startup (extended to 18u for long linear skills!)
+    if (target.attackState && target.attackState !== '无' && target.attackState !== '替身' && target.hitState === '无') {
+      const facingMe = (ch.baseX - target.baseX) * target.facing >= -1.2;
+      const dx = Math.abs(target.baseX - ch.baseX);
+      const dy = Math.abs(target.baseY - ch.baseY);
+      const isNormal = target.attackState.startsWith('普攻');
+      const threatReach = isNormal ? 5.4 : 18.0;
+
+      if (facingMe && target.animTime < 0.45 && dx <= threatReach && dy <= 2.4) {
+        let atkScore = 20;
+        if (isNormal) {
+          atkScore = target.attackState === '普攻1段' || target.attackState === '普攻2段' ? 18 : 34;
+        } else if (target.attackState.includes('奥义')) {
+          atkScore = 100;
+          isGrabThreat = true;
+        } else if (target.attackState.includes('组合技')) {
+          atkScore = 92;
+          isGrabThreat = true;
+        } else if (target.attackState === '秘卷' || target.attackState === '通灵') {
+          atkScore = 84;
+        } else {
+          atkScore = 74; // 一技能 / 二技能
+        }
+
+        if (atkScore > score) {
+          score = atkScore;
+          threatY = target.baseY;
+        }
+        if (atkScore >= 60 && dx <= 10.5) imminent = true;
+        threatDist = Math.min(threatDist, dx);
+      }
+    }
+
+    const thresh = this.cfg.threatThreshold ?? 60;
+    return { score, urgent: score >= thresh, imminent, isGrabThreat, threatY, threatDist };
+  }
+
+  /**
+   * Pure reactive defense: ONLY fires when `threat.score >= 60` (NEVER wastes resources on normal 1A/2A!).
+   */
+  _pickDefensiveReaction(ch, target, threat, world) {
+    const thresh = this.cfg.threatThreshold ?? 60;
+    if (threat.score < thresh || ch.hitState !== '无' || ch.isInvuln || this._reactCooldown > 0) return null;
+    if (world.rng.next() > this.cfg.react) return null;
+
+    // 1. White Mask: Uchiha Reflection parry or Kamui Phasing
+    if (ch.charId === 'white_mask') {
+      if (ch.scrollKey === '反' && ch.cd.scroll <= 0 && !threat.isGrabThreat && threat.imminent && this._canEmitAction(ch, 'scroll')) {
+        this._reactCooldown = this.cfg.reactCd ?? 0.24;
+        return 'scroll';
+      }
+      if ((ch.kitState?.s2EnhTimer ?? 0) > 0 && ch.cd.s2 <= 0 && threat.imminent && this._canEmitAction(ch, 'skill2')) {
+        this._reactCooldown = this.cfg.reactCd ?? 0.24;
+        return 'skill2';
+      }
+    }
+
+    // 2. Taka Sasuke: S2 Stage 1 iframe dash
+    if (ch.charId === 'taka_sasuke') {
+      if (ch.cd.s2 <= 0 && ch.s2Stage2Timer <= 0 && ch.s2Stage3Timer <= 0 && threat.imminent && threat.threatDist <= 11.5 && this._canEmitAction(ch, 'skill2')) {
+        this._reactCooldown = this.cfg.reactCd ?? 0.24;
+        return 'skill2';
+      }
+    }
+
+    // 3. Edo Tobirama: S2 counter
+    if (ch.charId === 'edo_tobirama') {
+      if (ch.cd.s2 <= 0 && threat.imminent && threat.threatDist <= 9.5 && this._canEmitAction(ch, 'skill2')) {
+        this._reactCooldown = this.cfg.reactCd ?? 0.24;
+        return 'skill2';
+      }
+    }
+
+    // 4. Vajra Crouch Armor Clash (秘卷/通灵下蹲 3 级金刚体顶技 — 仅顶高威胁技能/飞行物，绝不顶平A!)
+    if (this.cfg.level >= 2 && threat.score >= 70 && threat.imminent && !ch.isSuperArmor && threat.threatDist <= 8.8) {
+      if (ch.scrollKey === '霸体' && ch.cd.scroll <= 0 && !threat.isGrabThreat && this._canEmitAction(ch, 'scroll')) {
+        this._reactCooldown = Math.max(0.20, (this.cfg.reactCd ?? 0.24) + 0.12);
+        return 'scroll';
+      }
+      if (ch.summonKey === '熊猫' && this._isSummonReady(ch) && !threat.isGrabThreat && this._canEmitAction(ch, 'summon')) {
+        this._reactCooldown = Math.max(0.20, (this.cfg.reactCd ?? 0.24) + 0.12);
+        return 'summon';
+      }
+      if (!threat.isGrabThreat && threat.threatDist <= 7.5) {
+        if (ch.cd.scroll <= 0 && (ch.scrollKey === '散' || ch.scrollKey === '八连臭火' || ch.scrollKey === '八连火') && this._canEmitAction(ch, 'scroll')) {
+          this._reactCooldown = Math.max(0.20, (this.cfg.reactCd ?? 0.24) + 0.12);
+          return 'scroll';
+        }
+        if (this._isSummonReady(ch) && (ch.summonKey === '贝壳' || ch.summonKey === '大象') && this._canEmitAction(ch, 'summon')) {
+          this._reactCooldown = Math.max(0.20, (this.cfg.reactCd ?? 0.24) + 0.12);
+          return 'summon';
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * 3-Character Offense (先手压墙角拉扯 / 骗替) & Defense (反手拉开身位拖替身CD) Playbook:
+   * - 死二 (edo_tobirama): 1A -> 2A 远程苦无循环 (绝不按 3A 送脸) + 一技能分身拉扯
+   * - 鹰佐 (taka_sasuke): 二技能1段 -> 2段 -> 3段 (朝中场瞬移拉扯身位 + 追踪雷球) + 一技能千鸟锐枪 + 1A假动作
+   * - 白面具 (white_mask): 虚化闪现反打 / 神威抓取接火龙卷 / 1A->4A (神威位移走9.5身位回中场!) + 一技能火龙卷拉扯
+   */
+  _decideSubBaitPoke(ch, target, dx, dy) {
+    const prof = this._getProfile(ch);
+    if (dy > 2.2 || target.isInvuln) return null;
+
+    // 1. 死二 (Edo Tobirama): Keep ~1 body-length, loop 1A -> 2A (ranged kunai) + S1 clone, NEVER 3A!
+    if (ch.charId === 'edo_tobirama') {
+      const s1Ready = ch.cd.s1 <= 0 || ch.s1Stage2Timer > 0 || ch.s1Stage3Timer > 0;
+      if (ch.attackState === '普攻1段' && ch.cancel.attack) return 'attack'; // 1A -> 2A ranged kunai
+      if (ch.attackState === '普攻2段') return null; // STOP at 2A! Never 3A into sub!
+      if (s1Ready && dx >= 4.8 && dx <= prof.pokeRange && dy <= 1.85 && this._canEmitAction(ch, 'skill1')) return 'skill1';
+      if (ch.attackState === '无' && dx >= 3.8 && dx <= 12.8 && dy <= 1.7) return 'attack';
+      return null;
+    }
+
+    // 2. 鹰佐 (Taka Sasuke): Use S2 1->2->3 (二技能三段瞬移拉扯身位 + 雷球) + S1 千鸟锐枪 + 1A feint!
+    if (ch.charId === 'taka_sasuke') {
+      if (ch.s2Stage3Timer > 0 && this._canEmitAction(ch, 'skill2')) return 'skill2';
+      if (ch.s2Stage2Timer > 0 && dx <= 10.8 && this._canEmitAction(ch, 'skill2')) return 'skill2';
+      if (ch.cd.s2 <= 0 && dx <= 13.0 && dy <= 2.0 && this._canEmitAction(ch, 'skill2')) return 'skill2';
+      if (ch.cd.s1 <= 0 && dx >= 5.2 && dx <= prof.pokeRange && dy <= 1.9 && this._canEmitAction(ch, 'skill1')) return 'skill1';
+      if (ch.attackState === '普攻4段' && ch.cancel.attack) return 'attack'; // 4A -> 5A fireball
+      if (ch.attackState === '普攻1段') return null; // Zero-recovery 1A feint
+      if (ch.attackState === '无' && dx <= 11.2 && dy <= 1.7 && this._feint1ACooldown <= 0) {
+        this._feint1ACooldown = 0.44;
+        return 'attack';
+      }
+      return null;
+    }
+
+    // 3. 白面具 (White Mask): 虚化反打 + 神威抓取接火龙卷 + 1A->4A Kamui displacement + S1 火龙卷拉扯!
+    if (ch.charId === 'white_mask') {
+      if (ch.specialForm === '虚化' && dx <= 12.0 && dy <= 1.8) return 'attack';
+      if ((ch.kitState?.kamuiGrabTimer ?? 0) > 0) {
+        return ch.cd.s1 <= 0 ? 'skill1' : 'attack';
+      }
+      if (ch.cd.s1 <= 0 && dx >= 5.0 && dx <= prof.pokeRange && dy <= 2.0 && this._canEmitAction(ch, 'skill1')) return 'skill1';
+      if (['普攻1段', '普攻2段', '普攻3段'].includes(ch.attackState) && ch.cancel.attack) {
+        return 'attack'; // Chain to 4A Kamui warp displacement!
+      }
+      if (ch.attackState === '普攻4段') return null; // Stop after 4A Kamui warp
+      if (ch.attackState === '无' && dx <= 10.8 && dy <= 1.75 && this._feint1ACooldown <= 0) {
+        this._feint1ACooldown = 0.40;
+        return 'attack';
+      }
+      return null;
+    }
+
+    return null;
+  }
+
+  /**
+   * Check whether AI currently has a lingering active projectile/effect/hitbox on field
+   * that will hit the enemy during/after Ultimate and refund an ult point ("蹭查克拉 / 蹭豆").
+   */
+  _hasActiveChakraRefundSetup(ch, target, world) {
+    for (const fx of world.effects || []) {
+      if (!fx.alive || fx.owner !== ch) continue;
+      if (Math.abs(fx.x - target.baseX) <= 13.5 && Math.abs(fx.y - target.baseY) <= 4.0) {
+        return true;
+      }
+    }
+    for (const hb of world.hitboxes || []) {
+      if (!hb.alive || hb.owner !== ch) continue;
+      if (Math.abs(hb.x - target.baseX) <= hb.w * 0.5 + 4.0 && Math.abs(hb.y - target.baseY) <= hb.h * 0.5 + 2.5) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Character-Aware Strict Ultimate Gate:
+   * - White Mask (slow, canFollowUp=false): ONLY if player has NO sub for >=6.5s AND (Kill OR Chakra-Refund)!
+   * - Edo Tobirama (slow, canFollowUp=false): ONLY if player has NO sub for >=5.5s AND (Kill OR Chakra-Refund)!
+   * - Taka Sasuke (fast, canFollowUp=true): ONLY if player has NO sub for >=4.2s AND (Kill OR Chakra-Refund OR Follow-Up with subCD >=5.4s)!
+   */
+  _canCastSmartUlt(ch, target, dx, dy, world) {
+    if (ch.ultPoints < ch.ultUnlockPoints || target.isInvuln) return false;
+    if (!this._canEmitAction(ch, 'ultimate')) return false;
+    if (dx > 15.5 || dy > 2.3) return false;
+
+    const uProf = this._getUltProfile(ch);
+    const playerHasNoSubForUlt = target.ultPoints < 1 || target.cd.sub >= uProf.minSafeSubCd;
+    if (!playerHasNoSubForUlt) return false;
+
+    // Condition A: Precise Kill (斩杀)
+    if (target.hp <= uProf.killHp) return true;
+
+    // Condition B: Active Chakra Refund ("蹭查克拉 / 蹭豆") via lingering field effect/hitbox
+    if (this._hasActiveChakraRefundSetup(ch, target, world)) return true;
+
+    // Condition C: Post-Ult Follow-up — ONLY allowed for characters whose Ult actually connects into follow-ups!
+    if (!uProf.canFollowUp) return false;
+
+    const playerNoSubAfterUlt = target.ultPoints < 1 || target.cd.sub >= uProf.followUpSafeSubCd;
+    if (!playerNoSubAfterUlt) return false;
+
+    const prof = this._getProfile(ch);
+    const hasSkillFollowup = ch.cd.s1 <= 3.0 || ch.cd.s2 <= 3.0 || ch.s2Stage2Timer > 0 || ch.s2Stage3Timer > 0;
+    const hasScrollFollowup = ch.cd.scroll <= 2.2 && (ch.scrollKey === '八连臭火' || ch.scrollKey === '八连火' || ch.scrollKey === '散');
+    const hasSummonFollowup = ch.cd.summon <= 2.2 && (ch.summonUsesLeft ?? 3) > 0;
+    const hasNormalFollowup = dx <= prof.ultPostFollowRange && target.airProtLevel < 3;
+
+    if ((hasSkillFollowup || hasScrollFollowup || hasSummonFollowup || hasNormalFollowup) && target.hp <= 5600) {
+      return true;
+    }
+
+    return false;
+  }
+
+  think(ch, dt, world, trainingDummyMode = null) {
+    const out = { up: false, down: false, left: false, right: false, justPressed: {} };
+    if (ch.isDead || !world.isFighting) return out;
+
+    const target = world.findNearestEnemy(ch);
+    if (!target) return out;
+
+    // Training dummy overrides
+    if (trainingDummyMode === 'stand') return out;
+    if (trainingDummyMode === 'walk_y') {
+      if (ch.baseY <= WORLD.MAP_Y_MIN + 0.6) this.strafeDirY = 1;
+      if (ch.baseY >= WORLD.MAP_Y_MAX - 0.6) this.strafeDirY = -1;
+      out.up = this.strafeDirY > 0;
+      out.down = this.strafeDirY < 0;
+      return out;
+    }
+    if (trainingDummyMode === 'sub_counter') {
+      if (ch.hitState !== '无' && ch.hitState !== '抓取' && ch.cd.sub <= 0 && ch.ultPoints >= 1) {
+        out.justPressed.sub = true;
+      }
+      return out;
+    }
+
+    this._updateReactiveTimers(ch, target, dt, world);
+    ch.aiFaceLockTarget = this.cfg.faceLock ? target : null;
+
+    // Real-time exact coordinates + exact player sub-CD visibility (默认透视玩家替身时间!)
+    const dxRaw = target.baseX - ch.baseX;
+    const dyRaw = target.baseY - ch.baseY;
+    const dx = Math.abs(dxRaw);
+    const dy = Math.abs(dyRaw);
+
+    const hasOpener = target.hitState !== '无' && target.hitState !== '死亡';
+    const oppSubReady = target.ultPoints >= 1 && target.cd.sub <= 0.15;
+    const oppSubSoon = target.ultPoints >= 1 && target.cd.sub > 0.15 && target.cd.sub <= 2.4;
+    const oppHasSubOrSoon = oppSubReady || oppSubSoon;
+    const aiSubOnCd = ch.cd.sub > 1.2;
+    const mapCenterX = (WORLD.MAP_X_MIN + WORLD.MAP_X_MAX) * 0.5;
+    const oppNearCorner = target.baseX <= WORLD.MAP_X_MIN + 10.5 || target.baseX >= WORLD.MAP_X_MAX - 10.5;
+    const oppSuperArmor = Boolean(target.isSuperArmor);
+    const oppRedProt = hasOpener && (target.airProtLevel ?? 0) >= 3;
+    const hasActiveFieldLock = this._hasActiveChakraRefundSetup(ch, target, world);
+
+    // Character signature live states
+    const edoMarked =
+      ch.charId === 'edo_tobirama' &&
+      ch.kitState?.markedEnemy === target &&
+      (ch.kitState?.markTimer ?? 0) > 0;
+    const wmPhasing = ch.charId === 'white_mask' && ch.specialForm === '虚化';
+    const wmKamuiGrab = ch.charId === 'white_mask' && (ch.kitState?.kamuiGrabTimer ?? 0) > 0;
+
+    // Combo Continuity Guard: NEVER drop a live combo (before red protection) just to walk away!
+    const comboDropping =
+      hasOpener &&
+      !oppRedProt &&
+      !hasActiveFieldLock &&
+      (target.hitState === '躺地' ||
+        (target.hitState === '僵直' && (target.hitstunTimer ?? 0) < 0.46) ||
+        (target.hitState === '浮空' && (target.airHeight ?? 0) < 2.0));
+
+    const safeToSpaceCorner = hasOpener && oppNearCorner && this.cfg.spacing >= 0.5 && (!comboDropping || oppSubReady);
+    const cornerPinSpacing =
+      safeToSpaceCorner &&
+      (oppHasSubOrSoon || hasActiveFieldLock || oppRedProt || (target.hitState === '浮空' && (target.airHeight ?? 0) >= 2.2));
+    const stallOwnSubMode = aiSubOnCd && this.cfg.spacing >= 0.5 && !comboDropping;
+    const prof = this._getProfile(ch);
+    const uProf = this._getUltProfile(ch);
+
+    // 1. 拖替身时间差 (Smart Delayed Substitution — widen sub-CD gap instead of insta-subbing!)
+    if (
+      ch.hitState !== '无' &&
+      ch.hitState !== '抓取' &&
+      ch.hitState !== '死亡' &&
+      ch.cd.sub <= 0 &&
+      ch.ultPoints >= 1 &&
+      !target.isInvuln
+    ) {
+      const committedHighBurst =
+        target.attackState &&
+        !target.attackState.startsWith('普攻') &&
+        target.attackState !== '无' &&
+        target.attackState !== '替身';
+
+      let shouldSubNow = false;
+      if (this.cfg.level < 3) {
+        shouldSubNow = true;
+      } else {
+        const lowHpEmergency = ch.hp <= ch.maxHp * 0.34;
+        const stalledEnough = this._inHitstunTime >= this._subStallTarget;
+        const yellowProtReached = ch.airProtLevel >= 2 && this._inHitstunTime >= 0.72;
+        const punishSkillBurst = committedHighBurst && this._inHitstunTime >= 0.50;
+        const beatPlayerSubReturn = target.cd.sub > 0.2 && target.cd.sub <= 1.8 && this._inHitstunTime >= 0.42;
+
+        shouldSubNow = lowHpEmergency || stalledEnough || yellowProtReached || punishSkillBurst || beatPlayerSubReturn;
+      }
+
+      if (shouldSubNow) {
+        this.subCheckTimer -= dt;
+        if (this.subCheckTimer <= 0) {
+          this.subCheckTimer = this.cfg.subInterval;
+          if (world.rng.next() <= this.cfg.subProb) {
+            out.justPressed.sub = true;
+            this._postSubCounterTimer = 0.60;
+            this._inHitstunTime = 0;
+            return out;
+          }
+        }
+      }
+    } else {
+      this.subCheckTimer = Math.min(this.subCheckTimer, this.cfg.subInterval);
+    }
+
+    // 2. Threat-Scored Real-Time Reaction (ONLY reacts to threat.score >= 60 — NEVER panics on 1A/2A!)
+    const threat = this.cfg.react > 0.2 ? this._detectIncomingThreat(ch, target, world) : { score: 0, urgent: false, imminent: false };
+    if (threat.urgent && ch.hitState === '无') {
+      const defAct = this._pickDefensiveReaction(ch, target, threat, world);
+      if (defAct) {
+        if (dxRaw > 0.15) out.right = true;
+        else if (dxRaw < -0.15) out.left = true;
+        out.justPressed[defAct] = true;
+        return out;
+      }
+      if (this.cfg.level >= 3 && ch.attackState === '无') {
+        this._dodgeTimer = 0.24;
+        this.aiState = '走位';
+        const roomUp = WORLD.MAP_Y_MAX - ch.baseY;
+        const roomDown = ch.baseY - WORLD.MAP_Y_MIN;
+        if (threat.threatY >= ch.baseY) {
+          this.strafeDirY = roomDown > 1.3 ? -1 : 1;
+        } else {
+          this.strafeDirY = roomUp > 1.3 ? 1 : -1;
+        }
+      }
+    }
+
+    // 3. Tactical Brain & Spacing State Machine (Frame-exact fast-path on cancel windows & urgent states!)
+    this.thinkTimer -= dt;
+    this.commitTimer -= dt;
+
+    const c = ch.cancel || {};
+    const fastPathNow =
+      this.cfg.level >= 3 &&
+      (Boolean(c.attack) ||
+        Boolean(c.combo) ||
+        Boolean(c.s1) ||
+        Boolean(c.s2) ||
+        Boolean(c.ult) ||
+        comboDropping ||
+        wmPhasing ||
+        wmKamuiGrab ||
+        this._invulnJustEndedTimer > 0 ||
+        this._postUltFollowupTimer > 0);
+
+    if (this.thinkTimer <= 0 || fastPathNow) {
+      if (this.thinkTimer <= 0) this.thinkTimer = this.cfg.thinkInterval;
+
+      if (this.commitTimer <= 0 || fastPathNow) {
+        if (this.commitTimer <= 0) this.commitTimer = this.cfg.commitTime;
+        const hasLongPokeReady = ch.cd.s1 <= 0 || ch.cd.s2 <= 0;
+
+        if (oppSuperArmor) {
+          // Opponent has active Super Armor! NEVER walk into melee to dump non-grab skills!
+          const canBreakArmorNow =
+            (ch.scrollKey === '散' && ch.cd.scroll <= 0) ||
+            (ch.charId === 'edo_tobirama' && ch.cd.s2 <= 0) ||
+            (ch.charId === 'white_mask' && ch.cd.s2 <= 0 && (ch.kitState?.s2EnhTimer ?? 0) <= 0) ||
+            (ch.charId === 'taka_sasuke' && ch.cd.s1 <= 0 && (ch.cd.s2 <= 0 || ['二技能1段', '二技能2段'].includes(ch.attackState)));
+          this.aiState = canBreakArmorNow && dx <= 12.5 ? '追击' : '走位';
+          if (this.aiState === '走位') this.strafeDirY = dyRaw >= 0 ? -1 : 1;
+        } else if (target.isInvuln) {
+          // Opponent is invincible (post-sub or red-prot wakeup) -> immediately kite off-angle!
+          this.aiState = dx < 9.5 ? '走位' : '拉扯';
+          if (this.aiState === '走位') this.strafeDirY = dyRaw >= 0 ? -1 : 1;
+        } else if (oppRedProt) {
+          // Opponent reached red protection -> stop overcommitting, reposition to open mid-stage for oki!
+          this.aiState = '拉扯';
+        } else if (comboDropping && !oppSubReady) {
+          // NEVER drop a live combo just to space! Immediately stay on/extend the combo!
+          this.aiState = dx <= 5.8 && dy <= 1.45 ? '攻击' : '追击';
+        } else if (this._dodgeTimer > 0) {
+          this.aiState = '走位';
+        } else if (stallOwnSubMode && !oppSubReady && dx <= 15.0) {
+          this.aiState = '拉扯';
+        } else if (cornerPinSpacing) {
+          this.aiState = '拉扯';
+        } else if (hasOpener && !oppHasSubOrSoon) {
+          // Player has NO sub for > 2.4s -> aggressive high-DPS punish!
+          this.aiState = dx <= 5.8 && dy <= 1.45 ? '攻击' : '追击';
+        } else if (hasOpener && oppHasSubOrSoon && this.cfg.spacing >= 0.5) {
+          this.aiState = '拉扯';
+        } else if (!hasOpener && dx <= 6.2 && dy <= 1.55) {
+          // Eliminate neutral close-range deadzone: NEVER backpedal passively when player enters melee!
+          this.aiState = '攻击';
+        } else if (this.cfg.spacing >= 0.5 && (hasLongPokeReady || ch.charId === 'edo_tobirama')) {
+          this.aiState = '拉扯';
+        } else if (dx <= 5.2 && dy <= 1.25) {
+          this.aiState = '攻击';
+        } else {
+          this.aiState = '追击';
+        }
+      }
+
+      // 4. Action Decision Ladder (Resource-Disciplined, Signature-Maximized, Frame-Exact)
+      let action = null;
+
+      // HARD GATE: Anti-Super-Armor Discipline (看到霸体绝不把非抓取技能交上去送死！)
+      if (oppSuperArmor && !target.isInvuln) {
+        if (this.cfg.level >= 2 && ch.scrollKey === '散' && ch.cd.scroll <= 0 && dx <= 12.0 && dy <= 3.0) {
+          action = 'scroll';
+        } else if (ch.charId === 'edo_tobirama' && ch.cd.s2 <= 0 && dx <= 10.5 && dy <= 2.0) {
+          action = 'skill2';
+        } else if (ch.charId === 'white_mask' && ch.cd.s2 <= 0 && (ch.kitState?.s2EnhTimer ?? 0) <= 0 && dx <= 9.5 && dy <= 2.0) {
+          action = 'skill2';
+        } else if (ch.charId === 'taka_sasuke') {
+          if (['二技能1段', '二技能2段'].includes(ch.attackState) && ch.cd.s1 <= 0 && dx <= 12.5 && dy <= 2.2) {
+            action = 'skill1';
+          } else if (ch.cd.s2 <= 0 && ch.cd.s1 <= 0 && dx <= 11.5 && dy <= 2.2) {
+            action = 'skill2';
+          }
+        }
+        if (!action && dx <= 6.2 && dy <= 2.2 && !ch.isSuperArmor && !ch.isInvuln) {
+          if (ch.charId === 'white_mask' && (ch.kitState?.s2EnhTimer ?? 0) > 0 && ch.cd.s2 <= 0) {
+            action = 'skill2';
+          } else if (ch.scrollKey === '霸体' && ch.cd.scroll <= 0) {
+            action = 'scroll';
+          } else if (ch.summonKey === '熊猫' && this._isSummonReady(ch)) {
+            action = 'summon';
+          } else if (ch.scrollKey === '反' && ch.cd.scroll <= 0 && target.attackState !== '无') {
+            action = 'scroll';
+          }
+        }
+        if (action && this._canEmitAction(ch, action)) {
+          if (dxRaw > 0.15) out.right = true;
+          else if (dxRaw < -0.15) out.left = true;
+          out.justPressed[action] = true;
+        }
+      } else if (!target.isInvuln) {
+        // Priority S0: Instant Signature Finisher Windows (白面具神威抓取接火龙卷 / 虚化闪现反打)
+        if (wmKamuiGrab) {
+          if (ch.cd.s1 <= 0 && this._canEmitAction(ch, 'skill1')) action = 'skill1';
+          else if (this._canEmitAction(ch, 'attack')) action = 'attack';
+        } else if (wmPhasing && dx <= 12.0 && dy <= 1.85 && this._canEmitAction(ch, 'attack')) {
+          action = 'attack';
+        }
+
+        // Priority A0: Frame-1 Post-Sub / Post-Invuln Re-Catch! ("玩家秒替原地/无敌结束首帧 -> 反手通灵或飞雷神再拿起手")
+        if (
+          !action &&
+          (this._postSubRecatchArmed || this._invulnJustEndedTimer > 0) &&
+          this.cfg.level >= 2 &&
+          !hasOpener
+        ) {
+          // Edo Tobirama full-screen Flying Raijin teleport punish if player is marked!
+          if (edoMarked && (ch.cd.s1 <= 0 || ch.s1Stage2Timer > 0 || ch.s1Stage3Timer > 0) && this._canEmitAction(ch, 'skill1')) {
+            action = 'skill1';
+            this._postSubRecatchArmed = false;
+            this._invulnJustEndedTimer = 0;
+          } else if (edoMarked && ch.cd.s2 <= 0 && this._canEmitAction(ch, 'skill2')) {
+            action = 'skill2';
+            this._postSubRecatchArmed = false;
+            this._invulnJustEndedTimer = 0;
+          } else if (dx <= 12.5 && dy <= 2.8) {
+            if (this._postSubRecatchArmed && this._isSummonReady(ch) && dx <= 11.2 && this._canEmitAction(ch, 'summon')) {
+              action = 'summon';
+              this._postSubRecatchArmed = false;
+            } else if (ch.cd.s1 <= 0 && dx <= prof.pokeRange && dy <= 2.1 && this._canEmitAction(ch, 'skill1')) {
+              action = 'skill1';
+              this._postSubRecatchArmed = false;
+              this._invulnJustEndedTimer = 0;
+            } else if (ch.cd.s2 <= 0 && dx <= prof.s2Range && dy <= 2.1 && this._canEmitAction(ch, 'skill2')) {
+              action = 'skill2';
+              this._postSubRecatchArmed = false;
+              this._invulnJustEndedTimer = 0;
+            }
+          }
+        }
+
+        // Priority A: Instant post-ult follow-up (鹰佐 OR Ranked 3900+ zero-recovery Ult cancel!)
+        const canUltFollowNow =
+          this._postUltFollowupTimer > 0 &&
+          (ch.attackState === '无' || (ch.rankedUltNoRecovery && ch.attackState === '奥义' && (ch.cancel?.s1 || ch.cancel?.s2 || ch.cancel?.attack)));
+        if (!action && canUltFollowNow) {
+          if (ch.cd.s1 <= 0 && dx <= prof.pokeRange && dy <= 2.4 && this._canEmitAction(ch, 'skill1')) action = 'skill1';
+          else if (ch.cd.s2 <= 0 && dx <= prof.s2Range && dy <= 2.4 && this._canEmitAction(ch, 'skill2')) action = 'skill2';
+          else if (dx <= 6.2 && dy <= 1.6 && this._canEmitAction(ch, 'attack')) action = 'attack';
+          else if (this._isSummonReady(ch) && dx <= 10.5 && dy <= 2.6 && this._canEmitAction(ch, 'summon')) action = 'summon';
+          else if (ch.cd.scroll <= 0 && (ch.scrollKey === '八连臭火' || ch.scrollKey === '八连火' || ch.scrollKey === '散') && dx <= 11.5 && dy <= 2.2 && this._canEmitAction(ch, 'scroll')) {
+            action = 'scroll';
+          }
+        }
+
+        // Priority B: Video 2 Counter-Attack Combo & Own-Sub-CD Stalling ("打反手：组合技拉开身位 + 拖好自己替身CD")
+        if (!action && (this._postSubCounterTimer > 0 || stallOwnSubMode) && dx <= 12.0 && dy <= 2.3) {
+          if (ch.charId === 'edo_tobirama') {
+            if (ch.attackState === '二技能1段' && ch.cd.s1 <= 0 && this._canEmitAction(ch, 'skill1')) {
+              action = 'skill1';
+            } else if (this._postSubCounterTimer > 0 && ch.cd.s2 <= 0 && ch.cd.s1 <= 0 && dx <= 10.0 && this._canEmitAction(ch, 'skill2')) {
+              action = 'skill2';
+            }
+          } else if (ch.charId === 'taka_sasuke') {
+            if (['二技能1段', '二技能2段'].includes(ch.attackState) && ch.cd.s1 <= 0 && dx <= 11.0 && this._canEmitAction(ch, 'skill1')) {
+              action = 'skill1';
+            } else if (this._postSubCounterTimer > 0 && ch.cd.s2 <= 0 && dx <= 11.5 && this._canEmitAction(ch, 'skill2')) {
+              action = 'skill2';
+            }
+          } else if (ch.charId === 'white_mask') {
+            if (['普攻1段', '普攻2段', '普攻3段'].includes(ch.attackState) && ch.cancel.attack && stallOwnSubMode) {
+              action = 'attack';
+            } else if (this._postSubCounterTimer > 0) {
+              if (ch.cd.s2 <= 0 && this._canEmitAction(ch, 'skill2')) action = 'skill2';
+              else if (ch.cd.s1 <= 0 && this._canEmitAction(ch, 'skill1')) action = 'skill1';
+            }
+          }
+          if (!action && this._postSubCounterTimer > 0) {
+            if (ch.cd.s2 <= 0 && this._canEmitAction(ch, 'skill2')) action = 'skill2';
+            else if (ch.cd.s1 <= 0 && this._canEmitAction(ch, 'skill1')) action = 'skill1';
+            else if (dx <= 5.6 && this._canEmitAction(ch, 'attack')) action = 'attack';
+          }
+        }
+
+        // Priority B2: Summon Zoning while AI's own sub is on CD & player rushes back in!
+        if (
+          !action &&
+          stallOwnSubMode &&
+          !hasOpener &&
+          ch.cd.sub > 2.5 &&
+          this._isSummonReady(ch) &&
+          dx >= 4.2 &&
+          dx <= 10.8 &&
+          dy <= 2.4 &&
+          (target.attackState !== '无' || dx <= 7.5) &&
+          this._canEmitAction(ch, 'summon')
+        ) {
+          action = 'summon';
+        }
+
+        // Priority D: Precise Lethal Scroll / Summon Finish ONLY (拿到起手绝不浪费高CD资源打普通伤害!)
+        if (!action && hasOpener && !oppSubReady) {
+          const scrollDmg = SCROLL_LETHAL_DMG[ch.scrollKey] || 0;
+          const summonDmg = SUMMON_LETHAL_DMG[ch.summonKey] || 0;
+          if (scrollDmg > 0 && ch.cd.scroll <= 0 && target.hp <= scrollDmg && dx <= 11.2 && dy <= 2.1 && this._canEmitAction(ch, 'scroll')) {
+            action = 'scroll';
+          } else if (summonDmg > 0 && this._isSummonReady(ch) && target.hp <= summonDmg && dx <= 10.0 && dy <= 2.5 && this._canEmitAction(ch, 'summon')) {
+            action = 'summon';
+          }
+        }
+
+        // Priority E: Character-Aware Strict Ultimate Gate (算准玩家替身时间 + 区分奥义出伤快慢与能否接技!)
+        if (!action && this._canCastSmartUlt(ch, target, dx, dy, world)) {
+          action = 'ultimate';
+        }
+
+        // Priority E1: Proactive Chakra-Refund Setup ("主动放脱手一技能 -> 下一帧蹭豆开大!")
+        if (
+          !action &&
+          this.cfg.level >= 3 &&
+          hasOpener &&
+          !oppRedProt &&
+          ch.ultPoints >= ch.ultUnlockPoints &&
+          (target.ultPoints < 1 || target.cd.sub >= uProf.minSafeSubCd + 1.2) &&
+          target.hp > uProf.killHp &&
+          target.hp <= 4800 &&
+          !hasActiveFieldLock &&
+          ch.cd.s1 <= 0 &&
+          dx <= 13.5 &&
+          dy <= 1.9 &&
+          this._canEmitAction(ch, 'skill1')
+        ) {
+          action = 'skill1';
+        }
+
+        // Priority E2: Combo Continuity Saver (绝不为了拉扯掉连段！发现对手快落地/脱连立刻接招续连!)
+        if (!action && comboDropping && !oppSubReady) {
+          if (ch.attackState.startsWith('普攻') && ch.cancel.attack && dx <= 7.5 && dy <= 1.65) {
+            action = 'attack';
+          } else if (ch.charId === 'taka_sasuke' && ch.s2Stage3Timer > 0 && dx <= 13.5 && dy <= 2.2 && this._canEmitAction(ch, 'skill2')) {
+            action = 'skill2';
+          } else if (dx <= 5.8 && dy <= 1.55 && ch.attackState === '无') {
+            action = 'attack';
+          } else if (ch.cd.s1 <= 0 && dx <= prof.pokeRange && dy <= 2.1 && this._canEmitAction(ch, 'skill1')) {
+            action = 'skill1';
+          } else if (ch.cd.s2 <= 0 && dx <= prof.s2Range && dy <= 2.1 && this._canEmitAction(ch, 'skill2')) {
+            action = 'skill2';
+          }
+        }
+
+        // Priority F: Character-Specific Mid-Stage Ranged Looping (Video 1 压墙角拉扯 + Video 2 拖替身CD拉扯 + 骗替身!)
+        if (!action && (cornerPinSpacing || (hasOpener && oppHasSubOrSoon) || (stallOwnSubMode && hasOpener)) && this.cfg.spacing >= 0.5 && !oppRedProt) {
+          action = this._decideSubBaitPoke(ch, target, dx, dy);
+        }
+
+        // Priority G: Oki / Ground-Sweep Punish on downed player (`躺地`)
+        if (!action && this.cfg.level >= 3 && target.hitState === '躺地' && !oppRedProt && dx <= 14.0 && dy <= 2.2) {
+          if (ch.charId === 'taka_sasuke' && ch.s2Stage3Timer > 0 && this._canEmitAction(ch, 'skill2')) action = 'skill2';
+          else if (!oppHasSubOrSoon && ch.cd.s1 <= 0 && dx <= prof.pokeRange && this._canEmitAction(ch, 'skill1')) action = 'skill1';
+          else if (!oppHasSubOrSoon && ch.cd.s2 <= 0 && dx <= prof.s2Range && this._canEmitAction(ch, 'skill2')) action = 'skill2';
+          else if (dx <= 5.4 && this._canEmitAction(ch, 'attack')) action = 'attack';
+        }
+
+        // Priority H: Pure Reactive Whiff Punish + Edo Marked Teleport Punish (抓技能后摇 / 飞雷神全屏瞬移抓人!)
+        if (!action && this.cfg.level >= 3 && !hasOpener) {
+          const oppCommittedSkill =
+            target.attackState !== '无' &&
+            target.attackState !== '替身' &&
+            !target.attackState.startsWith('普攻') &&
+            target.animTime > 0.14;
+
+          if (edoMarked && (oppCommittedSkill || dx <= 20.0)) {
+            if ((ch.cd.s1 <= 0 || ch.s1Stage2Timer > 0 || ch.s1Stage3Timer > 0) && this._canEmitAction(ch, 'skill1')) {
+              action = 'skill1';
+            } else if (ch.cd.s2 <= 0 && this._canEmitAction(ch, 'skill2')) {
+              action = 'skill2';
+            }
+          } else if (oppCommittedSkill && dx > 3.5 && dx <= prof.pokeRange && dy <= 2.2) {
+            if (ch.cd.s1 <= 0 && this._canEmitAction(ch, 'skill1')) action = 'skill1';
+            else if (ch.cd.s2 <= 0 && dx <= prof.s2Range && this._canEmitAction(ch, 'skill2')) action = 'skill2';
+          }
+        }
+
+        // Priority I: Character-specific high-level kit AI (when NOT sub-baiting and NOT red-prot!)
+        if (!action && this.cfg.level >= 2 && ch.kit?.hardAiDecide && !(hasOpener && oppHasSubOrSoon) && !oppRedProt) {
+          const kitState = this.aiState === '拉扯' ? '追击' : this.aiState;
+          const kitAct = ch.kit.hardAiDecide(ch, kitState, dx, dy, target, world);
+          if (kitAct && kitAct !== 'ultimate' && kitAct !== 'scroll' && kitAct !== 'summon' && this._canEmitAction(ch, kitAct)) {
+            action = kitAct;
+          }
+        }
+
+        // Priority J: High-DPS Combo Execution & Proactive Neutral Footsies
+        if (!action && !(hasOpener && oppHasSubOrSoon) && !oppRedProt) {
+          if (this.aiState === '攻击') {
+            if (hasOpener && !oppHasSubOrSoon) {
+              // Full high-DPS combo chain when player has NO sub!
+              if (ch.charId === 'taka_sasuke' && ['二技能1段', '二技能2段'].includes(ch.attackState) && ch.cd.s1 <= 0 && this._canEmitAction(ch, 'skill1')) {
+                action = 'skill1'; // 鹰佐高伤二接一组合技
+              } else if ((ch.s2Stage2Timer > 0 || ch.s2Stage3Timer > 0) && this._canEmitAction(ch, 'skill2')) {
+                action = 'skill2';
+              } else if ((ch.s1Stage2Timer > 0 || ch.s1Stage3Timer > 0) && this._canEmitAction(ch, 'skill1')) {
+                action = 'skill1';
+              } else if (ch.attackState.startsWith('普攻') && ch.cancel.attack && dx <= 7.2 && dy <= 1.6) {
+                action = 'attack';
+              } else if (ch.cd.s1 <= 0 && dx <= prof.pokeRange && dy <= 2.0 && this._canEmitAction(ch, 'skill1')) {
+                action = 'skill1';
+              } else if (ch.cd.s2 <= 0 && dx <= prof.s2Range && dy <= 2.0 && this._canEmitAction(ch, 'skill2')) {
+                action = 'skill2';
+              } else if (this._canEmitAction(ch, 'attack')) {
+                action = 'attack';
+              }
+            } else {
+              // Neutral close-range contest (no deadzone!)
+              if (ch.cd.s1 <= 0 && dx <= 11.5 && dy <= 1.85 && this._canEmitAction(ch, 'skill1')) action = 'skill1';
+              else if (ch.cd.s2 <= 0 && dx <= 9.5 && dy <= 1.85 && this._canEmitAction(ch, 'skill2')) action = 'skill2';
+              else if (this._canEmitAction(ch, 'attack')) action = 'attack';
+            }
+          } else if (this.aiState === '拉扯') {
+            if (ch.charId === 'edo_tobirama' && ch.attackState === '普攻1段' && ch.cancel.attack && dy <= 1.75) {
+              action = 'attack';
+            } else if (ch.cd.s1 <= 0 && dx <= prof.pokeRange && dy <= 1.75 && this._canEmitAction(ch, 'skill1')) {
+              action = 'skill1';
+            } else if (ch.cd.s2 <= 0 && dx <= prof.s2Range && dy <= 1.75 && (!oppHasSubOrSoon || target.attackState !== '无' || dx <= 8.5) && this._canEmitAction(ch, 'skill2')) {
+              action = 'skill2';
+            } else if (ch.charId === 'edo_tobirama' && ch.attackState === '无' && dx >= 4.5 && dx <= 12.6 && dy <= 1.65) {
+              action = 'attack';
+            }
+          } else if (this.aiState === '追击') {
+            if (ch.attackState.startsWith('普攻') && ch.cancel.attack && dx <= 7.5 && dy <= 1.55) {
+              action = 'attack';
+            } else if (hasOpener && !oppSubReady && ch.attackState === '无' && dx <= 5.8 && dy <= 1.45) {
+              // Fix: immediately start normals in chase state when close to juggled/stunned opponent!
+              action = 'attack';
+            } else if (!oppHasSubOrSoon && ch.cd.s1 <= 0 && dx <= prof.pokeRange && dy <= 1.95 && this._canEmitAction(ch, 'skill1')) {
+              action = 'skill1';
+            } else if (!oppHasSubOrSoon && ch.cd.s2 <= 0 && dx <= prof.s2Range && dy <= 1.95 && this._canEmitAction(ch, 'skill2')) {
+              action = 'skill2';
+            }
+          }
+        }
+
+        if (action && this._canEmitAction(ch, action)) {
+          const centerSideDir = target.baseX <= mapCenterX ? 1 : -1;
+          const steerToCenter =
+            (ch.charId === 'white_mask' && action === 'attack' && ch.attackState === '普攻3段' && (cornerPinSpacing || stallOwnSubMode || oppHasSubOrSoon)) ||
+            (ch.charId === 'taka_sasuke' && action === 'skill2' && (ch.s2Stage3Timer > 0 || ch.attackState === '二技能3段') && (cornerPinSpacing || stallOwnSubMode || oppHasSubOrSoon));
+          if (steerToCenter) {
+            out.right = centerSideDir > 0;
+            out.left = centerSideDir < 0;
+          } else {
+            if (dxRaw > 0.15) out.right = true;
+            else if (dxRaw < -0.15) out.left = true;
+          }
+          out.justPressed[action] = true;
+        }
+      } // end if (!oppSuperArmor && !target.isInvuln)
+    }
+
+    // 5. Continuous 2.5D Movement (Active Micro-Feint Oscillations & Crisp Y-Alignment — NEVER stands idle!)
+    if (this.aiState === '拉扯') {
+      const inCornerOrStall = cornerPinSpacing || stallOwnSubMode || oppRedProt;
+      const bandMin = inCornerOrStall ? Math.max(prof.baitMin, 7.2) : (hasOpener && oppHasSubOrSoon ? prof.baitMin : prof.optMin);
+      const bandMax = inCornerOrStall ? Math.max(prof.baitMax, 13.0) : (hasOpener && oppHasSubOrSoon ? prof.baitMax : prof.optMax);
+      const nearLeft = ch.baseX < WORLD.MAP_X_MIN + 3.5;
+      const nearRight = ch.baseX > WORLD.MAP_X_MAX - 3.5;
+
+      const centerSideDir = target.baseX <= mapCenterX ? 1 : -1;
+      const aiOnCenterSide = (ch.baseX - target.baseX) * centerSideDir >= 0;
+
+      if (inCornerOrStall && !aiOnCenterSide && dx < 8.0) {
+        if (centerSideDir > 0) out.right = true;
+        else out.left = true;
+      } else if (dx < bandMin) {
+        if (centerSideDir > 0 && !nearRight) out.right = true;
+        else if (centerSideDir < 0 && !nearLeft) out.left = true;
+        else if (dxRaw > 0 && !nearLeft) out.left = true;
+        else if (dxRaw < 0 && !nearRight) out.right = true;
+      } else if (dx > bandMax) {
+        if (dxRaw > 0) out.right = true;
+        else out.left = true;
+      } else {
+        if (this._feintOscDir > 0) {
+          if (dxRaw > 0 && !nearLeft) out.left = true;
+          else if (dxRaw < 0 && !nearRight) out.right = true;
+        } else {
+          if (dxRaw > 0) out.right = true;
+          else out.left = true;
+        }
+      }
+
+      const wantAlign = (hasOpener && oppHasSubOrSoon) || ch.cd.s1 <= 0 || ch.cd.s2 <= 0 || ch.charId === 'edo_tobirama';
+      if (wantAlign && !target.isInvuln && dx >= bandMin - 1.5 && dx <= prof.pokeRange) {
+        if (dy > 0.55) {
+          out.up = dyRaw > 0;
+          out.down = dyRaw < 0;
+        }
+      } else {
+        if (ch.baseY < WORLD.MAP_Y_MIN + 1.2) this.strafeDirY = 1;
+        if (ch.baseY > WORLD.MAP_Y_MAX - 1.2) this.strafeDirY = -1;
+        if (dy < 1.3) {
+          out.up = this.strafeDirY > 0;
+          out.down = this.strafeDirY < 0;
+        } else if (dy > 2.8) {
+          out.up = dyRaw > 0;
+          out.down = dyRaw < 0;
+        }
+      }
+    } else if (this.aiState === '追击') {
+      if (dx > 2.8) {
+        out.right = dxRaw > 0;
+        out.left = dxRaw < 0;
+      }
+      if (dy > 0.45) {
+        out.up = dyRaw > 0;
+        out.down = dyRaw < 0;
+      }
+    } else if (this.aiState === '走位') {
+      const nearLeft = ch.baseX < WORLD.MAP_X_MIN + 3.0;
+      const nearRight = ch.baseX > WORLD.MAP_X_MAX - 3.0;
+      const centerSideDir = target.baseX <= mapCenterX ? 1 : -1;
+      if (centerSideDir > 0 && !nearRight) out.right = true;
+      else if (centerSideDir < 0 && !nearLeft) out.left = true;
+      else if (dxRaw > 0 && !nearLeft) out.left = true;
+      else if (dxRaw < 0 && !nearRight) out.right = true;
+      if (ch.baseY < WORLD.MAP_Y_MIN + 1.1) this.strafeDirY = 1;
+      if (ch.baseY > WORLD.MAP_Y_MAX - 1.1) this.strafeDirY = -1;
+      out.up = this.strafeDirY > 0;
+      out.down = this.strafeDirY < 0;
+    } else if (this.aiState === '攻击') {
+      if (dy > 0.45) {
+        out.up = dyRaw > 0;
+        out.down = dyRaw < 0;
+      }
+      if (dx > 2.5) {
+        out.right = dxRaw > 0;
+        out.left = dxRaw < 0;
+      }
+    }
+
+    return out;
+  }
+}
+
+
+  /* ===== src/engine/characters/white_mask.js ===== */
+/* src/engine/characters/white_mask.js */
+
+/**
+ * 《HTML火影1.0》宇智波带土 [忍界大战 · 白面具]
+ * Core battle logic module
+ *
+ * Signature mechanics faithfully reproduced:
+ * - Mutual Skill Enhancement (一技能命中/释放 -> 3.5s 二技能强化; 二技能释放 -> 3.5s 一技能强化)
+ * - Normal S1 Fire Wave (`一技能火`, brakes on first hit) vs Enhanced S1 Giant Fire Wave (`一技能强化火` + `一技能火坑大`)
+ * - Normal S2 Kamui Dash-Grab (`二技能1段`, 650 dmg, traps target in Kamui pocket 1.6s!)
+ * - Enhanced S2 Kamui Phasing (`虚化`, 1.6s translucent phase + 1.8s invuln -> Attack unleashes `二技能强化`!)
+ * - Kamui Pocket follow-ups: Attack -> `强化普攻` (Paper Bomb Drop), S1 -> `组合技` (Wind Vortex + Fire Pillar!), Sub-Skill 1 (Q, >=2 orbs) -> `小奥义` (Enter Kamui Space + Black Rods Pin, S1/S2 CD -1s!)
+ * - Exclusive Secret Scroll `反` -> `宇智波反弹` (50% DR Lv3 Shield parry counter -> teleport behind enemy 500 dmg slam, OR press Attack during stage 1/2 to Kamui-warp escape!)
+ * - Full Ult (`奥义` Gedo Statue / Ten-Tails Blast, exits Kamui Space with grab if inside!)
+ */
+
+const WM_AUDIO = {
+  a1: ['assets/audio/wm_1a.mp3', 'assets/audio/wm_1a_2.mp3'],
+  a2: ['assets/audio/wm_2a.mp3', 'assets/audio/wm_2a_2.mp3'],
+  a3: ['assets/audio/wm_3a.mp3', 'assets/audio/wm_3a_2.mp3'],
+  a4: ['assets/audio/wm_4a.mp3', 'assets/audio/wm_4a_2.mp3'],
+  a5: ['assets/audio/wm_5a.mp3', 'assets/audio/wm_5a_2.mp3'],
+  s1: ['assets/audio/wm_s1.mp3', 'assets/audio/wm_s1_2.mp3'],
+  s1e: ['assets/audio/wm_s1_enh.mp3', 'assets/audio/wm_s1_enh_2.mp3'],
+  fireSfx: ['assets/audio/wm_fire_sfx1.mp3', 'assets/audio/wm_fire_sfx2.mp3'],
+  s2: ['assets/audio/wm_s2.mp3', 'assets/audio/wm_s2_2.mp3'],
+  s2e: ['assets/audio/wm_s2_enh.mp3', 'assets/audio/wm_s2_enh_2.mp3'],
+  s2p: ['assets/audio/wm_s2_phase.mp3', 'assets/audio/wm_s2_phase_2.mp3', 'assets/audio/wm_s2_phase_3.mp3', 'assets/audio/wm_s2_phase_4.mp3'],
+  combo: ['assets/audio/wm_combo.mp3'],
+  reflectUp: ['assets/audio/wm_reflect_up_1.mp3', 'assets/audio/wm_reflect_up_2.mp3'],
+  reflectBlock: ['assets/audio/wm_reflect_block.mp3'],
+  reflect: ['assets/audio/wm_reflect.mp3'],
+  ult: ['assets/audio/wm_ult.mp3'],
+  kamui: ['assets/audio/wm_kamui_release.mp3'],
+};
+
+function playWmSfx(world, key, channel = 'voice') {
+  const list = WM_AUDIO[key];
+  if (list && list.length) world.playSfx(world.rng.pick(list), channel);
+}
+
+const WhiteMaskKit = {
+  id: 'white_mask',
+
+  init(ch) {
+    ch.kitState = {
+      s1EnhTimer: 0.0,       // 一技能强化计时 (3.5s)
+      s2EnhTimer: 0.0,       // 二技能强化计时 (3.5s)
+      kamuiGrabTimer: 0.0,   // 神威抓取计时 (1.6s)
+      phaseTimer: 0.0,       // 二技能虚化计时 (1.6s)
+      kamuiTargets: [],      // 神威抓取目标
+      reflectCanWarp: false, // 反弹可位移
+      inKamuiSpace: false,   // 是否进入神威空间
+      redEyeGlow: false,     // 红眼强化特效
+      a4ManualDir: 0,        // 4A空中玩家主动调头方向
+    };
+    if (ch.scrollKey === '反') {
+      ch.uiIcons.scroll = 'assets/ui/icon_wm_reflect.webp';
+    }
+  },
+
+  update(ch, dt, world) {
+    const ks = ch.kitState;
+
+    // 1. S1 Enhancement Timer (一技能强化计时)
+    if (ks.s1EnhTimer > 0) {
+      ks.s1EnhTimer -= dt;
+      ch.energy = clamp((ks.s1EnhTimer / 3.0) * 100.0, 0, 100);
+      if (ks.s1EnhTimer <= 0) {
+        ks.s1EnhTimer = 0;
+        ks.redEyeGlow = ks.s2EnhTimer > 0;
+        if (!ks.redEyeGlow) ch.energy = 0;
+      }
+    }
+
+    // 2. S2 Enhancement Timer (二技能强化计时)
+    if (ks.s2EnhTimer > 0) {
+      ks.s2EnhTimer -= dt;
+      ch.energy = clamp((ks.s2EnhTimer / 3.0) * 100.0, 0, 100);
+      if (ks.s2EnhTimer <= 0) {
+        ks.s2EnhTimer = 0;
+        ks.redEyeGlow = ks.s1EnhTimer > 0;
+        if (!ks.redEyeGlow) ch.energy = 0;
+      }
+    }
+
+    // 3. Kamui Grab Timer (神威抓取计时) & Timeout Spit-Out
+    if (ks.kamuiGrabTimer > 0) {
+      ks.kamuiGrabTimer -= dt;
+      ch.yellowBars.s1 = clamp(ks.kamuiGrabTimer / 1.6, 0, 1);
+      ch.yellowSecs.s1 = ks.kamuiGrabTimer;
+      if (ks.kamuiGrabTimer <= 0) {
+        ks.kamuiGrabTimer = 0;
+        playWmSfx(world, 'kamui');
+        world.spawnPureVfx('fx_kamui_out', ch.baseX + 0.5 * ch.facing, ch.baseY, ch.facing, {
+          atlasId: 'extra',
+          animKey: 'fx_kamui_out',
+          unitySceneKey: 'kamui_fx:时空间特效放大',
+          zOffset: 4.0,
+          duration: 0.45,
+          scale: 1.0,
+        });
+        for (const t of ks.kamuiTargets) {
+          if (!t.isDead) {
+            t.baseAlpha = 1.0;
+            t.spriteAlpha = 1.0;
+            t.baseX = clamp(ch.baseX + 0.5 * ch.facing, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+            t.baseY = ch.baseY;
+            t.airHeight = ch.airHeight + 4.0;
+            t.launch(2, 8.0, '空中受击1');
+          }
+        }
+        ks.kamuiTargets = [];
+      }
+    } else if (ks.s1EnhTimer > 0) {
+      ch.yellowBars.s1 = clamp(ks.s1EnhTimer / 3.5, 0, 1);
+      ch.yellowSecs.s1 = ks.s1EnhTimer;
+    } else {
+      ch.yellowBars.s1 = 0;
+      ch.yellowSecs.s1 = 0;
+    }
+
+    // 4. S2 Phasing Timer (二技能虚化计时) or S2 Enhancement Timer (3.5s)
+    if (ks.phaseTimer > 0 && !ch.isFrozen) {
+      ks.phaseTimer -= dt;
+      ch.yellowBars.s2 = clamp(ks.phaseTimer / 1.6, 0, 1);
+      ch.yellowSecs.s2 = ks.phaseTimer;
+      if (ks.phaseTimer <= 0) {
+        ks.phaseTimer = 0;
+        ch.specialForm = '暂无';
+        ch.setInvuln(0.02);
+      }
+    } else if (ks.phaseTimer <= 0) {
+      if (ks.s2EnhTimer > 0) {
+        ch.yellowBars.s2 = clamp(ks.s2EnhTimer / 3.5, 0, 1);
+        ch.yellowSecs.s2 = ks.s2EnhTimer;
+      } else {
+        ch.yellowBars.s2 = 0;
+        ch.yellowSecs.s2 = 0;
+      }
+    }
+
+    // 5. Phasing animation override
+    if (ch.attackState === '无' && ch.hitState === '无' && ch.specialForm === '虚化') {
+      const targetAnim = ch.inputDir.x !== 0 || ch.inputDir.y !== 0 ? '移动（虚化）' : '待机（虚化）';
+      if (ch.currentAnim !== targetAnim) ch.playAnim(targetAnim, 0);
+    }
+
+    // 5b. White Mask 4A directional turn-around (`白面具反着A时4A可调头`):
+    // - Before f=2 teleport (t < 0.29s): allow steering teleport facing from held/tapped inputDir.x!
+    // - After f=2 reappear (0.29s..0.54s): if player actively taps a new direction, steer shuriken throw!
+    if (ch.attackState === '普攻4段') {
+      if (ch.animTime < 0.285 && (ch.inputDir.x !== 0 || ch.dirJustPressedX !== 0)) {
+        const wantX = ch.dirJustPressedX || ch.inputDir.x;
+        if (wantX !== 0) ch.setFacing(wantX);
+      } else if (ch.animTime >= 0.29 && ch.animTime < 0.54 && ch.dirJustPressedX !== 0) {
+        ks.a4ManualDir = ch.dirJustPressedX;
+      }
+    } else if (ks.a4ManualDir !== 0) {
+      ks.a4ManualDir = 0;
+    }
+
+    // 6. Sub-Skill 1 disabled
+    ch.cancel.sub1 = false;
+    ch.uiIcons.sub1 = null;
+    ch.yellowBars.sub1 = 0;
+    ch.yellowSecs.sub1 = 0;
+  },
+
+  updateArmor(ch) {
+    if (
+      ch.armorLevel < 3 &&
+      ['奥义', '宇智波反弹1段', '宇智波反弹2段', '宇智波反弹3段'].includes(ch.attackState)
+    ) {
+      ch.armorLevel = 3;
+    }
+    if (
+      ch.armorLevel !== 1 &&
+      !ch.isSuperArmor &&
+      ['一技能1段', '二技能1段', '二技能强化', '一技能强化', '组合技', '反弹过渡'].includes(ch.currentAnim)
+    ) {
+      ch.armorLevel = 1;
+    }
+    if (
+      ch.armorLevel >= 1 &&
+      !ch.isSuperArmor &&
+      ['普攻1段', '普攻2段', '普攻3段', '普攻4段', '普攻5段', '强化普攻'].includes(ch.currentAnim)
+    ) {
+      ch.armorLevel = 0;
+    }
+  },
+
+  // ==================== INPUT HANDLERS ====================
+  useAttack(ch, world) {
+    const ks = ch.kitState;
+    // 1. Normal 1A
+    if (ch.attackState === '无' && ks.kamuiGrabTimer <= 0 && ch.specialForm === '暂无') {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('普攻1段', '普攻1段', 0, true, world);
+      return true;
+    }
+    // 2. Uchiha Reflection Teleport Cancel
+    if ((ch.attackState === '宇智波反弹1段' || ch.attackState === '宇智波反弹2段') && ks.reflectCanWarp) {
+      ks.reflectCanWarp = false;
+      ch.setVanish(0.25);
+      world.spawnPureVfx('fx_kamui_in', ch.baseX, ch.baseY, ch.facing, {
+        atlasId: 'extra',
+        animKey: 'fx_kamui_in',
+        unitySceneKey: 'kamui_fx:时空间特效缩小',
+        zOffset: 2.0,
+        duration: 0.45,
+        scale: 1.0,
+      });
+      ch.enterAttackStage('反弹过渡', '反弹过渡', 0, true, world);
+      return true;
+    }
+    // 3. Enhanced Normal Attack (Paper Bomb Drop on Kamui target)
+    if (ch.attackState === '无' && ks.kamuiGrabTimer > 0 && ch.specialForm === '暂无') {
+      ks.kamuiGrabTimer = 1.2;
+      ch.cancel.attack = false;
+      ch.enterAttackStage('强化普攻', '强化普攻', 0, true, world);
+      return true;
+    }
+    // 4. Phasing Dash-Grab Strike
+    if (ch.attackState === '无' && ch.specialForm === '虚化') {
+      ch.specialForm = '暂无';
+      ch.setInvuln(0.02);
+      ch.enterAttackStage('二技能强化', '二技能强化', 0, true, world);
+      ks.phaseTimer = 0;
+      return true;
+    }
+    // 5-8. Normal Chain 2A..5A
+    if (ch.attackState === '普攻1段' && ch.cancel.attack) {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('普攻2段', '普攻2段', 0, true, world);
+      return true;
+    }
+    if (ch.attackState === '普攻2段' && ch.cancel.attack) {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('普攻3段', '普攻3段', 0, true, world);
+      return true;
+    }
+    if (ch.attackState === '普攻3段' && ch.cancel.attack) {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('普攻4段', '普攻4段', 0, true, world);
+      return true;
+    }
+    if (ch.attackState === '普攻4段' && ch.cancel.attack) {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('普攻5段', '普攻5段', 0, true, world);
+      ch.jump(0.1, 20.0, 10.0);
+      return true;
+    }
+    return false;
+  },
+
+  useSkill1(ch, world) {
+    const ks = ch.kitState;
+    if ((ch.attackState !== '无' && !ch.cancel.s1) || ch.cd.s1 > 0) return false;
+
+    // 1. Normal S1 (一技能1段)
+    if (ks.s1EnhTimer <= 0 && ks.kamuiGrabTimer <= 0) {
+      const cd = 10.0;
+      ch.setCooldown('一技能', cd);
+      ch.enterAttackStage('一技能1段', '一技能1段', 0, true, world);
+      return true;
+    }
+    // 2. Enhanced S1 (一技能强化)
+    if (ks.s1EnhTimer > 0 && ks.kamuiGrabTimer <= 0) {
+      const cd = 12.0;
+      ch.setCooldown('一技能', cd);
+      ch.enterAttackStage('一技能强化', '一技能强化', 0, true, world);
+      ks.s1EnhTimer = 0;
+      ks.redEyeGlow = false;
+      ch.energy = 0;
+      return true;
+    }
+    // 3. Combo Skill (组合技: S1 while target trapped in Kamui!)
+    if (ks.kamuiGrabTimer > 0) {
+      ks.kamuiGrabTimer = 0.5;
+      const cd = 12.0;
+      ch.setCooldown('一技能', cd);
+      ch.enterAttackStage('组合技', '组合技', 0, true, world);
+      ks.s1EnhTimer = 0;
+      ks.redEyeGlow = false;
+      ch.energy = 0;
+      return true;
+    }
+    return false;
+  },
+
+  useSkill2(ch, world) {
+    const ks = ch.kitState;
+    if (ch.cd.s2 > 0) return false;
+
+    // 1. Normal S2 (二技能1段)
+    if ((ch.attackState === '无' || ch.cancel.s2) && ks.s2EnhTimer <= 0) {
+      const cd = 10.0;
+      ch.setCooldown('二技能', cd);
+      ch.setInvuln(0.35);
+      ch.enterAttackStage('二技能1段', '二技能1段', 0, true, world);
+      return true;
+    }
+    // 2. Enhanced S2 — Kamui Phasing (虚化)
+    if ((ch.attackState === '无' || ch.cancel.s1 || ch.cancel.s2) && ks.s2EnhTimer > 0) {
+      const cd = 12.0;
+      ch.setCooldown('二技能', cd);
+      ch.enterAttackStage('无', '移动（虚化）', 0, true, world);
+      ch.specialForm = '虚化';
+      ks.phaseTimer = 1.6;
+      ch.setInvuln(1.8);
+      ks.s2EnhTimer = 0;
+      ks.redEyeGlow = false;
+      ch.energy = 0;
+      playWmSfx(world, 's2p');
+      world.showSubtitle('神威·虚化！', 1.2);
+      return true;
+    }
+    return false;
+  },
+
+  useScroll(ch, world) {
+    if (ch.scrollKey !== '反') return null; // delegate to normal scroll
+    if (
+      ch.hitState !== '无' ||
+      (ch.attackState !== '无' && !ch.cancel.item) ||
+      ch.cd.scroll > 0 ||
+      ch.isFrozen
+    ) {
+      return false;
+    }
+    ch.enterAttackStage('宇智波反弹1段', '宇智波反弹1段', 0, true, world);
+    ch.armorLevel = 3;
+    ch.land();
+    ch.setCooldown('秘卷', 25.0);
+    ch.startShield(0.5);
+    return true;
+  },
+
+  useComboShortcut(ch, world) {
+    const ks = ch.kitState;
+    // Anti-ghosting combo shortcut: if enemy trapped in Kamui -> unleash Wind+Fire Combo immediately!
+    if (ks.kamuiGrabTimer > 0 && ch.cd.s1 <= 0) {
+      return this.useSkill1(ch, world, { isFresh: true });
+    }
+    if (ks.s2EnhTimer > 0 && ch.cd.s2 <= 0) {
+      return this.useSkill2(ch, world, { isFresh: true });
+    }
+    return false;
+  },
+
+  useSubSkill1() {
+    return false;
+  },
+
+  useUlt(ch, world) {
+    const ks = ch.kitState;
+    if (
+      ch.ultPoints < ch.ultUnlockPoints ||
+      ch.hitState !== '无' ||
+      (ch.attackState !== '无' && !ch.cancel.ult) ||
+      ch.isFrozen
+    ) {
+      return false;
+    }
+    ch.enterAttackStage('奥义', '奥义', 0, true, world);
+    ch.ultPoints = 0;
+    ch.land();
+    ch.armorLevel = 3;
+    ch.stats.ultsUsed += 1;
+    world.triggerUltCutin(ch, '通灵之术 · 外道魔像');
+    return true;
+  },
+
+  // ==================== CALLBACKS ====================
+  onGrabCallback(ch, cbName, victim, world) {
+    const ks = ch.kitState;
+    if (cbName === '二技能抓取命中检测') {
+      if (!ks.kamuiTargets.includes(victim)) ks.kamuiTargets.push(victim);
+      victim.baseAlpha = 0;
+      victim.spriteAlpha = 0.05;
+      ks.kamuiGrabTimer = 1.6;
+      world.showSubtitle('结束了！', 1.5);
+    } else if (cbName === '奥义抓取命中检测') {
+      if (!ks.kamuiTargets.includes(victim)) ks.kamuiTargets.push(victim);
+      victim.baseAlpha = 0;
+      victim.spriteAlpha = 0.05;
+      ks.kamuiGrabTimer = 2.0;
+      world.showSubtitle('意外的顽强呢！', 2.0);
+    }
+  },
+
+  onDamaged(ch, world) {
+    // Uchiha Reflection Parry Counter!
+    if (ch.attackState === '宇智波反弹1段' && ch.isShield) {
+      world.triggerTimeStop(ch, 0.1, 1.1);
+      world.triggerScreenFlash('#ef4444', 0.45, 0.25);
+      world.showSubtitle('宇智波反弹！！', 1.5);
+      ch.enterAttackStage('宇智波反弹2段', '宇智波反弹2段', 0, true, world);
+      ch.setCooldown('秘卷', 18.0);
+    }
+  },
+
+  // ==================== EXACT A动画事件 ====================
+  onAnimEvent(ch, anim, f, world) {
+    const dir = ch.facing;
+    const ks = ch.kitState;
+
+    if (anim === '普攻1段') {
+      if (f === 1) {
+        ch.dashHorizontal(0.5, 15.0, 15.0);
+        playWmSfx(world, 'a1');
+      } else if (f === 2) {
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 1.0 * dir, y: ch.baseY, followType: '跟随底座', w: 7.5, h: 1.5,
+          label: '普攻1段', airRange: [0, 5.2], duration: 0.15, dmg: 140, power: 0, orbType: '普攻',
+          vsAir: { eff: '击飞', param: 5.5, anim: '空中受击1' },
+          vsStand: { eff: '僵直', param: 0.5, anim: '地面受击1' },
+          kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 15.0, kbDrag: 7.0,
+          shakeType: '单次', shakeParam: 1, hitVfxType: '斩击', hitVfxParam: 3,
+        });
+      }
+    } else if (anim === '普攻2段') {
+      if (f === 1) {
+        ch.dashHorizontal(1.0, 20.0, 20.0);
+        playWmSfx(world, 'a2');
+      } else if (f === 2) {
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 1.6 * dir, y: ch.baseY, followType: '跟随底座', w: 8.6, h: 1.5,
+          label: '普攻2段', airRange: [0, 5.0], duration: 0.15, dmg: 90, power: 0, orbType: '普攻',
+          vsAir: { eff: '击飞', param: 3.5, anim: '空中受击1' },
+          vsStand: { eff: '僵直', param: 0.6, anim: '地面受击2' },
+          kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 24.0, kbDrag: 6.0,
+          shakeType: '单次', shakeParam: 1, hitVfxType: '斩击', hitVfxParam: 3,
+        });
+      } else if (f === 3) {
+        ch.dashHorizontal(3.0, 35.0, 20.0);
+      } else if (f === 4) {
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 0.5 * dir, y: ch.baseY, followType: '跟随底座', w: 12.0, h: 1.5,
+          label: '普攻2段', airRange: [0, 5.0], duration: 0.15, dmg: 150, power: 0, orbType: '普攻',
+          vsAir: { eff: '击飞', param: 7.7, anim: '空中受击1' },
+          vsStand: { eff: '僵直', param: 0.68, anim: '地面受击1' },
+          kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 23.0, kbDrag: 7.0,
+          shakeType: '单次', shakeParam: 1, hitVfxType: '斩击', hitVfxParam: 3,
+        });
+      } else if (f === 5) {
+        world.spawnDust('dash', ch.baseX, ch.baseY, dir);
+      }
+    } else if (anim === '普攻3段') {
+      if (f === 1) {
+        ch.dashHorizontal(2.0, 20.0, 15.0);
+        playWmSfx(world, 'a3');
+      } else if (f === 2) {
+        world.spawnDust('dash', ch.baseX + 0.5 * dir, ch.baseY, dir);
+        world.spawnPureVfx('wm_3a_rock', ch.baseX + 1.5 * dir, ch.baseY, dir, {
+          unitySceneKey: 'wm_pure:3a碎石',
+          duration: 0.5,
+          scale: 1.0,
+        });
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 2.3 * dir, y: ch.baseY, followType: '跟随底座', w: 13.0, h: 1.5,
+          label: '普攻3段', airRange: [0, 6.0], duration: 0.2, dmg: 180, power: 0, orbType: '普攻',
+          vsAir: { eff: '击飞', param: 13.0, anim: '空中受击1' },
+          vsStand: { eff: '僵直', param: 1.15, anim: '地面受击2' },
+          vsGround: { eff: '击飞', param: 15.0, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 24.0, kbDrag: 8.0,
+          hitstop: 0.15, selfHitstop: 0.05, shakeType: '两次', shakeParam: 2, hitVfxType: '打击', hitVfxParam: 4,
+        });
+      }
+    } else if (anim === '普攻4段') {
+      if (f === 1) {
+        ks.a4ManualDir = 0;
+        ch.setVanish(0.5);
+        playWmSfx(world, 'a4');
+        world.spawnPureVfx('fx_kamui_in', ch.baseX, ch.baseY, dir, {
+          atlasId: 'extra', animKey: 'fx_kamui_in', unitySceneKey: 'wm_pure:普攻神威', zOffset: 2.5, duration: 0.45, scale: 1.0,
+        });
+      } else if (f === 2) {
+        ch.teleportX(9.5);
+        ch.hover(5.0);
+        ch.flipSelf();
+      } else if (f === 21) {
+        const atLeftWall = Math.abs(ch.baseX - WORLD.MAP_X_MIN) <= 2.0;
+        const atRightWall = Math.abs(ch.baseX - WORLD.MAP_X_MAX) <= 2.0;
+        if (atLeftWall || atRightWall) {
+          const wallX = atLeftWall ? WORLD.MAP_X_MIN : WORLD.MAP_X_MAX;
+          const enemy = world.findNearestEnemy(ch);
+          const enemyInThatCorner = Boolean(enemy && Math.abs(enemy.baseX - wallX) <= 6.5);
+          ch.teleportX(5.0);
+          // Only flip back toward the wall when trapping a cornered enemy there!
+          // When doing 反着A against an empty back wall, keep facing into the arena (调头)!
+          if (enemyInThatCorner && ks.a4ManualDir === 0) {
+            ch.flipSelf();
+          }
+        }
+        world.spawnPureVfx('fx_kamui_out', ch.baseX, ch.baseY, ch.facing, {
+          atlasId: 'extra', animKey: 'fx_kamui_out', unitySceneKey: 'wm_pure:普攻神威', zOffset: 3.0, duration: 0.45, scale: 1.0,
+        });
+      } else if (f === 3) {
+        if (ks.a4ManualDir !== 0) {
+          ch.setFacing(ks.a4ManualDir);
+          ks.a4ManualDir = 0;
+        }
+        this._spawnShuriken(ch, world);
+        ch.jump(1.0, 15.0, 10.0);
+        ch.dashHorizontal(1.5, -13.0, 15.0);
+      } else if (f === 4) {
+        ch.jump(7.0, -25.0, 10.0);
+      } else if (f === 5) {
+        world.spawnDust('land', ch.baseX, ch.baseY, dir);
+        ch.land();
+      }
+    } else if (anim === '强化普攻') {
+      if (f === 1) {
+        world.spawnPureVfx('wind_field', ch.baseX, ch.baseY, dir, { duration: 1.6, scale: 1.2 });
+        ch.jump(4.0, 20.0, 10.0);
+        playWmSfx(world, 'a5');
+      } else if (f === 2) {
+        this._spawnPaperBomb(ch, world);
+      } else if (f === 21) {
+        ks.kamuiGrabTimer = 0;
+        for (const t of ks.kamuiTargets) {
+          if (!t.isDead) {
+            t.applyHitstop(0.2);
+            t.baseAlpha = 1.0;
+            t.spriteAlpha = 1.0;
+            t.baseX = clamp(ch.baseX + 3.0 * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+            t.baseY = ch.baseY;
+            t.airHeight = 4.2;
+            t.launch(2, 2.0, '空中受击1');
+          }
+        }
+        ks.kamuiTargets = [];
+      } else if (f === 3) {
+        ch.jump(5.0, -15.0, 10.0);
+      } else if (f === 4) {
+        world.spawnDust('land', ch.baseX, ch.baseY, dir);
+        ch.land();
+      }
+    } else if (anim === '普攻5段') {
+      if (f === 1) {
+        ch.setVanish(0.5);
+        playWmSfx(world, 'kamui');
+        world.spawnPureVfx('fx_kamui_in', ch.baseX, ch.baseY, dir, { atlasId: 'extra', animKey: 'fx_kamui_in', zOffset: 2.5, duration: 0.45, scale: 1.3 });
+      } else if (f === 2) {
+        ch.teleportX(13.0);
+        ch.land();
+        ch.flipSelf();
+        world.spawnDust('dash', ch.baseX, ch.baseY, ch.facing);
+      } else if (f === 21) {
+        if (Math.abs(ch.baseX - WORLD.MAP_X_MIN) <= 2.0 || Math.abs(ch.baseX - WORLD.MAP_X_MAX) <= 2.0) {
+          ch.teleportX(7.5);
+          ch.flipSelf();
+        }
+        world.spawnPureVfx('fx_kamui_out', ch.baseX, ch.baseY, ch.facing, { atlasId: 'extra', animKey: 'fx_kamui_out', zOffset: 2.5, duration: 0.45, scale: 1.3 });
+      } else if (f === 3) {
+        ch.flipFromInput();
+        ch.dashHorizontal(0.5, 15.0, 15.0);
+        playWmSfx(world, 'a5');
+      } else if (f === 4) {
+        world.spawnDust('dash', ch.baseX, ch.baseY, ch.facing);
+        world.triggerScreenShake('上下', 2);
+        world.triggerScreenShake('定格', 1);
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 6.2 * ch.facing, y: ch.baseY, followType: '跟随底座', w: 18.0, h: 2.0,
+          label: '普攻5段', airRange: [0, 8.0], duration: 0.2, dmg: 280, power: 0, orbType: '普攻',
+          vsAir: { eff: '击飞', param: 15.8, anim: '空中受击1' },
+          vsStand: { eff: '击飞', param: 18.0, anim: '空中受击1' },
+          vsGround: { eff: '击飞', param: 18.0, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 10.0, kbDrag: 8.0,
+          hitstop: 0.16, hitVfxType: '斩击', hitVfxParam: 2, hitFilter: '闪红',
+        });
+      }
+    } else if (anim === '一技能1段') {
+      if (f === 1) {
+        playWmSfx(world, 's1');
+        ks.s2EnhTimer = 3.5;
+        ks.redEyeGlow = true;
+      } else if (f === 2) {
+        playWmSfx(world, 'fireSfx', 'sfx');
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX, y: ch.baseY, followType: '不跟随底座', w: 6.0, h: 2.0,
+          label: '一技能', airRange: [0, 7.0], duration: 0.15, dmg: 100, power: 1, orbType: '一技能',
+          vsAir: { eff: '击飞', param: 3.0, anim: '空中受击1' },
+          vsStand: { eff: '僵直', param: 0.6, anim: '地面受击2' },
+          vsGround: { eff: '击飞', param: 4.0, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 2, kbDir: 1, kbSpd: 20.0, kbDrag: 4.0,
+        });
+        this._spawnFireWave(ch, world, false);
+        ch.dashHorizontal(1.5, -20.0, 12.0);
+      }
+    } else if (anim === '一技能强化') {
+      if (f === 1) {
+        playWmSfx(world, 's1e');
+      } else if (f === 2) {
+        playWmSfx(world, 'fireSfx', 'sfx');
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 1.0 * dir, y: ch.baseY, followType: '不跟随底座', w: 6.0, h: 2.0,
+          label: '一技能', airRange: [0, 7.0], duration: 0.15, dmg: 100, power: 1, orbType: '一技能',
+          vsAir: { eff: '击飞', param: 3.0, anim: '空中受击1' },
+          vsStand: { eff: '僵直', param: 0.6, anim: '地面受击2' },
+          vsGround: { eff: '击飞', param: 4.0, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 20.0, kbDrag: 4.0,
+        });
+        this._spawnFireWave(ch, world, true);
+        world.spawnPureVfx('wind_field', ch.baseX + 3.0 * dir, ch.baseY, dir, { duration: 2.0, scale: 1.6 });
+        ch.dashHorizontal(2.0, -20.0, 12.0);
+      }
+    } else if (anim === '二技能1段' || anim === '二技能强化') {
+      const isEnh = anim === '二技能强化';
+      if (f === 1) {
+        if (!isEnh) {
+          ks.s1EnhTimer = 3.5;
+          ks.redEyeGlow = true;
+          playWmSfx(world, 's2');
+        } else {
+          playWmSfx(world, 's2e');
+        }
+      } else if (f === 2) {
+        world.spawnDust('dash', ch.baseX, ch.baseY, dir);
+        ch.dashHorizontal(13.5, 70.0, 60.0);
+        world.spawnGrabBox({
+          owner: ch, x: ch.baseX + 1.0 * dir, y: ch.baseY, followType: '跟随底座', w: isEnh ? 9.0 : 8.0, h: 2.5,
+          label: '二技能', airRange: [0, 6.0], duration: 0.15, dmg: 650, power: 2, orbType: '二技能',
+          canGrabGround: false, grabTag: '白面具抓取', grabEff: '固定抓取', grabHeight: 20.0,
+          grabAnim: '抓取受击1', grabTime: 3.5, breakGrabTag: '白面具抓取', grabOffsetX: -1.0 * dir,
+          shakeType: '单次', shakeParam: 1, hitVfxType: '打击', hitVfxParam: 1, grabCallback: '二技能抓取命中检测',
+        });
+      } else if (f === 3) {
+        world.spawnGrabBox({
+          owner: ch, x: ch.baseX + 2.0 * dir, y: ch.baseY, followType: '跟随底座', w: isEnh ? 8.0 : 9.0, h: 3.0,
+          label: '二技能', airRange: [0, 7.0], duration: 0.15, dmg: 650, power: 2, orbType: '二技能',
+          canGrabGround: false, grabTag: '白面具抓取', grabEff: '固定抓取', grabHeight: 20.0,
+          grabAnim: '抓取受击1', grabTime: 3.5, breakGrabTag: '白面具抓取', grabOffsetX: 0,
+          shakeType: '单次', shakeParam: 1, hitVfxType: '打击', hitVfxParam: 1, grabCallback: '二技能抓取命中检测',
+        });
+      } else if (f === 4) {
+        world.spawnDust('dash', ch.baseX, ch.baseY, dir);
+      }
+    } else if (anim === '组合技') {
+      if (f === 1) {
+        playWmSfx(world, 'combo');
+        ks.kamuiGrabTimer = 0.5;
+      } else if (f === 2) {
+        ks.kamuiGrabTimer = 0;
+        const rx = clamp(ch.baseX + 8.0 * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+        world.spawnPureVfx('fx_kamui_out', rx, ch.baseY, dir, {
+          atlasId: 'extra', animKey: 'fx_kamui_out', unitySceneKey: 'kamui_fx:时空间特效放大', zOffset: 2.0, duration: 0.45, scale: 1.0,
+        });
+        for (const t of ks.kamuiTargets) {
+          if (!t.isDead) {
+            t.baseAlpha = 1.0;
+            t.spriteAlpha = 1.0;
+            t.baseX = rx;
+            t.baseY = ch.baseY;
+            t.airHeight = 2.0;
+            t.grabFixed(2.0, '空中受击1', 1.0, '白面具抓取', dir);
+          }
+        }
+        ks.kamuiTargets = [];
+        world.triggerScreenShake('单次', 2);
+      } else if (f === 3) {
+        world.triggerScreenShake('上下', 1);
+        this._spawnComboWind(ch, world);
+      } else if (f === 4) {
+        world.spawnPureVfx('wind_field', ch.baseX, ch.baseY, dir, { duration: 1.8, scale: 1.6 });
+        world.triggerScreenShake('上下', 2);
+        world.triggerScreenFlash('#f97316', 0.35, 0.3);
+        world.triggerRadialBlur(3.0, 0.5);
+      } else if (f === 5) {
+        this._spawnComboFire(ch, world);
+      }
+    } else if (anim === '奥义') {
+      if (f === 1) {
+        world.triggerTimeStop(ch, 3.5, 0.3);
+        ch.setVanish(8.0);
+        world.triggerCameraCloseup(ch.baseX, ch.bodyY + 4.0, 60.0, 2.0, 0.78, 30.0, false);
+        playWmSfx(world, 'ult');
+      } else if (f === 11) {
+        world.spawnDust('land', ch.baseX, ch.baseY, dir);
+        world.spawnPureVfx('wind_field', ch.baseX, ch.baseY, dir, { duration: 2.0, scale: 1.8 });
+        world.spawnPureVfx('fx_summon_seal', ch.baseX, ch.baseY, dir, { atlasId: 'extra', animKey: 'fx_summon_seal', duration: 1.2, scale: 1.5 });
+        world.triggerScreenShake('上下', 2);
+      } else if (f === 12) {
+        this._spawnUltEffect(ch, world);
+      } else if (f === 2) {
+        world.triggerCameraCloseup(ch.baseX + 3.0 * dir, ch.bodyY + 6.0, 25.0, 2.0, 0.75, 10.0, true);
+      } else if (f === 21 || f === 41) {
+        world.triggerScreenFlash('#dc2626', 0.35, 0.25);
+        world.triggerScreenShake('单次', 2);
+      } else if (f === 22) {
+        world.triggerScreenShake('两次', 2);
+      } else if (f === 3) {
+        world.triggerCameraCloseup(ch.baseX, ch.bodyY + 5.0, 60.0, 3.6, 1.15, 30.0, true);
+      } else if (f === 42) {
+        world.triggerScreenFlash('#ffffff', 0.55, 0.35);
+      } else if (f === 43) {
+        world.spawnPureVfx('fx_kamui_out', ch.baseX, ch.baseY, dir, { atlasId: 'extra', animKey: 'fx_kamui_out', zOffset: 4.0, duration: 0.7, scale: 1.6 });
+        if (ks.inKamuiSpace) {
+          world.kamuiSpaceActive = false;
+          world.spawnGrabBox({
+            owner: ch, x: ch.baseX + 2.0 * dir, y: ch.baseY, followType: '跟随底座', w: 28.0, h: 4.0,
+            label: '奥义', airRange: [0, 13.0], duration: 0.15, dmg: 100, power: 2, orbType: '奥义',
+            canGrabGround: false, grabTag: '白面具抓取', grabEff: '固定抓取', grabHeight: 20.0,
+            grabAnim: '抓取受击1', grabTime: 3.5, breakGrabTag: '白面具抓取', grabOffsetX: 0,
+            grabCallback: '奥义抓取命中检测',
+          });
+          ks.inKamuiSpace = false;
+        }
+      } else if (f === 6) {
+        world.restoreCamera();
+      }
+    } else if (anim === '宇智波反弹1段') {
+      if (f === 1) {
+        playWmSfx(world, 'reflectUp');
+        world.spawnDust('land', ch.baseX, ch.baseY, dir);
+      } else if (f === 2) {
+        ks.reflectCanWarp = true;
+      } else if (f === 3) {
+        ks.reflectCanWarp = false;
+        ch.endShield();
+      }
+    } else if (anim === '宇智波反弹2段') {
+      if (f === 1) {
+        playWmSfx(world, 'reflectBlock', 'sfx');
+      } else if (f === 2) {
+        ks.reflectCanWarp = true;
+      } else if (f === 3) {
+        ks.reflectCanWarp = false;
+        ch.enterAttackStage('宇智波反弹3段', '宇智波反弹3段', 0, true, world);
+      }
+    } else if (anim === '宇智波反弹3段') {
+      if (f === 1) {
+        world.triggerScreenFlash('#dc2626', 0.4, 0.3);
+        world.spawnPureVfx('fx_kamui_in', ch.baseX, ch.baseY, dir, {
+          atlasId: 'extra', animKey: 'fx_kamui_in', unitySceneKey: 'kamui_fx:时空间特效缩小', zOffset: 2.0, duration: 0.45, scale: 1.0,
+        });
+      } else if (f === 2) {
+        const enemy = world.findNearestEnemy(ch);
+        if (enemy) {
+          ch.setFacing(enemy.facing);
+          ch.baseX = clamp(enemy.baseX - 3.0 * ch.facing, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+          ch.baseY = enemy.baseY;
+        }
+        world.spawnPureVfx('fx_kamui_out', ch.baseX, ch.baseY, ch.facing, {
+          atlasId: 'extra', animKey: 'fx_kamui_out', unitySceneKey: 'kamui_fx:时空间特效放大', zOffset: 2.0, duration: 0.45, scale: 1.0,
+        });
+      } else if (f === 3) {
+        world.spawnPureVfx('wind_field', ch.baseX, ch.baseY, ch.facing, { duration: 1.6, scale: 1.5 });
+        playWmSfx(world, 'reflect');
+        world.triggerRadialBlur(3.0, 0.5);
+        world.triggerScreenShake('定格', 1);
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 5.0 * ch.facing, y: ch.baseY, followType: '不跟随底座', w: 14.0, h: 2.5,
+          label: '秘卷', airRange: [0, 8.0], duration: 0.25, dmg: 500, power: 1, orbType: '秘卷',
+          vsAir: { eff: '击飞', param: 13.0, anim: '空中受击1' },
+          vsStand: { eff: '击飞', param: 14.0, anim: '空中受击1' },
+          vsGround: { eff: '击飞', param: 14.0, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 20.0, kbDrag: 8.0,
+          hitstop: 0.1, shakeType: '暂无', shakeParam: 1, hitVfxType: '打击', hitVfxParam: 4,
+        });
+      } else if (f === 4) {
+        ch.endShield();
+      }
+    } else if (anim === '反弹过渡') {
+      if (f === 1) {
+        playWmSfx(world, 'kamui');
+        ch.teleport4Way(0.0, 11.0, 2.0);
+        ch.endShield();
+      } else if (f === 2) {
+        world.spawnPureVfx('fx_kamui_out', ch.baseX, ch.baseY, ch.facing, { atlasId: 'extra', animKey: 'fx_kamui_out', zOffset: 2.0, duration: 0.45, scale: 1.4 });
+      }
+    }
+  },
+
+  // ==================== EXACT 白面具特效脚本 SPAWNERS ====================
+  _spawnShuriken(ch, world) {
+    const dir = ch.facing;
+    const tl = world.getVfxTimeline('普攻手里剑') || {
+      duration: 2.167,
+      events: [{ t: 0.222, fn: 'B动画事件', int: 1 }, { t: 0.389, fn: 'B动画事件', int: 2 }],
+    };
+    world.spawnEffect({
+      owner: ch, x: ch.baseX, y: ch.baseY, facing: dir, animName: '普攻手里剑',
+      atlasId: 'procedural', unitySceneKey: 'wm_atk:普攻手里剑', proceduralType: 'wm_shuriken', timeline: tl,
+      onEvent(fx, _a, f, w) {
+        if (f === 1) {
+          w.triggerScreenShake('上下', 2);
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 4.5 * dir, y: fx.y, followType: '不跟随', w: 16.0, h: 1.6,
+            label: '普攻', airRange: [0, 9.0], duration: 0.2, dmg: 100, power: 0, orbType: '普攻',
+            vsAir: { eff: '击飞', param: 6.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 10.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 10.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 15.0, kbDrag: 12.0,
+            hitVfxType: '斩击', hitVfxParam: 1,
+          });
+        } else if (f === 2) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 4.8 * dir, y: fx.y, followType: '不跟随', w: 14.0, h: 1.7,
+            label: '普攻', airRange: [0, 8.0], duration: 0.2, dmg: 120, power: 0, orbType: '普攻',
+            vsAir: { eff: '击飞', param: 11.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 13.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 13.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 10.0, kbDrag: 15.0,
+            hitstop: 0.1, shakeType: '单次', shakeParam: 1, hitVfxType: '斩击', hitVfxParam: 1,
+          });
+        }
+      },
+    });
+  },
+
+  _spawnPaperBomb(ch, world) {
+    const dir = ch.facing;
+    const tl = world.getVfxTimeline('普攻起爆符') || {
+      duration: 0.867,
+      events: [{ t: 0.267, fn: 'B动画事件', int: 1 }, { t: 0.4, fn: 'B动画事件', int: 2 }],
+    };
+    world.spawnEffect({
+      owner: ch, x: clamp(ch.baseX + 3.0 * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX), y: ch.baseY,
+      facing: dir, animName: '普攻起爆符', atlasId: 'procedural', unitySceneKey: 'wm_atk:普攻起爆符', proceduralType: 'wm_paper_bomb', timeline: tl,
+      onEvent(fx, _a, f, w) {
+        if (f === 1) {
+          w.triggerScreenShake('两次', 2);
+          w.triggerRadialBlur(3.0, 0.5);
+          w.spawnPureVfx('fire_pit', fx.x, fx.y, dir, { duration: 1.2, scale: 1.1 });
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '不跟随', w: 8.0, h: 2.2,
+            label: '一技能', airRange: [0, 6.0], duration: 0.2, dmg: 200, power: 0, orbType: '普攻',
+            vsAir: { eff: '击飞', param: 6.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 10.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 10.0, anim: '空中受击1' },
+            vsGrab: { eff: '击飞', param: 10.0, anim: '空中受击1' },
+            breakGrabTag: '白面具二技能抓取',
+            kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 10.0, kbDrag: 10.0,
+            hitstop: 0.1, hitVfxType: '属性', hitVfxParam: 1, hitFilter: '闪红',
+          });
+        } else if (f === 2) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '不跟随', w: 8.0, h: 2.2,
+            label: '一技能', airRange: [0, 6.0], duration: 0.2, dmg: 250, power: 0, orbType: '普攻',
+            vsAir: { eff: '击飞', param: 13.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 14.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 14.0, anim: '空中受击1' },
+            vsGrab: { eff: '击飞', param: 10.0, anim: '空中受击1' },
+            breakGrabTag: '白面具二技能抓取',
+            kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 10.0, kbDrag: 10.0,
+            hitstop: 0.13, hitVfxType: '属性', hitVfxParam: 1, hitFilter: '闪红',
+          });
+        }
+      },
+    });
+  },
+
+  _spawnFireWave(ch, world, enhanced) {
+    const dir = ch.facing;
+    const clipName = enhanced ? '一技能强化火' : '一技能火';
+    const tl = world.getVfxTimeline(clipName) || {
+      duration: enhanced ? 2.267 : 2.0,
+      events: enhanced
+        ? [
+            { t: 0.067, fn: 'B动画事件', int: 0 },
+            { t: 0.133, fn: 'B动画事件', int: 1 }, { t: 0.267, fn: 'B动画事件', int: 1 }, { t: 0.4, fn: 'B动画事件', int: 1 }, { t: 0.667, fn: 'B动画事件', int: 1 },
+            { t: 0.8, fn: 'B动画事件', int: 2 }, { t: 0.933, fn: 'B动画事件', int: 2 }, { t: 1.067, fn: 'B动画事件', int: 2 }, { t: 1.2, fn: 'B动画事件', int: 2 }, { t: 1.333, fn: 'B动画事件', int: 2 }, { t: 1.467, fn: 'B动画事件', int: 2 }, { t: 1.6, fn: 'B动画事件', int: 2 },
+            { t: 1.733, fn: 'B动画事件', int: 3 },
+          ]
+        : [
+            { t: 0.067, fn: 'B动画事件', int: 0 },
+            { t: 0.133, fn: 'B动画事件', int: 1 }, { t: 0.267, fn: 'B动画事件', int: 11 }, { t: 0.4, fn: 'B动画事件', int: 11 }, { t: 0.533, fn: 'B动画事件', int: 11 },
+            { t: 0.667, fn: 'B动画事件', int: 2 }, { t: 0.8, fn: 'B动画事件', int: 2 }, { t: 0.933, fn: 'B动画事件', int: 2 }, { t: 1.067, fn: 'B动画事件', int: 2 }, { t: 1.2, fn: 'B动画事件', int: 2 },
+            { t: 1.267, fn: 'B动画事件', int: 3 },
+          ],
+    };
+
+    world.spawnEffect({
+      owner: ch,
+      x: clamp(ch.baseX + (enhanced ? 2.5 : 2.0) * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX),
+      y: ch.baseY,
+      facing: dir,
+      animName: clipName,
+      atlasId: 'procedural',
+      unitySceneKey: enhanced ? 'wm_skill:一技能强化火' : 'wm_skill:一技能火',
+      proceduralType: enhanced ? 'wm_fire_wave_enh' : 'wm_fire_wave',
+      timeline: tl,
+      state: { s1HitBraked: false },
+      onHitCallback(cb, _owner, _enemy, _w) {
+        if (cb === '一技能命中' && !this.state.s1HitBraked) {
+          this.state.s1HitBraked = true;
+          this.moveHorizontal(1.5, 20.0);
+        }
+      },
+      onEvent(fx, _a, f, w) {
+        if (!enhanced) {
+          if (f === 0) {
+            fx.moveHorizontal(16.0, 32.0);
+            fx.clampBounds = true;
+            fx.isProjectile = true;
+          } else if (f === 1 || f === 11) {
+            w.spawnPureVfx('fire_pit', fx.x, fx.y, dir, { duration: 1.5, scale: 1.15 });
+            w.spawnAttackBox({
+              owner: ch, ownerVfx: fx, x: fx.x - 1.0 * dir, y: fx.y, followType: '不跟随',
+              w: f === 1 ? 9.0 : 8.0, h: 3.0, label: '一技能', airRange: [0, 10.0], duration: 0.15,
+              dmg: 100, power: 1, orbType: '一技能',
+              vsAir: { eff: '浮空', param: 3.5, anim: '空中受击1' },
+              vsStand: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+              vsGround: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+              kbEff: '水平击退', kbPower: 2, kbDir: 1, kbSpd: 10.0, kbDrag: 10.0,
+              pullEff: '中心吸附', pullX: (f === 1 ? 2.5 : 1.5) * dir, pullTime: 0.1, pullSpd: 35.0,
+              shakeType: '单次', shakeParam: 1, hitVfxType: '属性', hitVfxParam: 1,
+              hitCallback: f === 11 ? '一技能命中' : '暂无',
+            });
+          } else if (f === 2) {
+            w.spawnPureVfx('fire_pit', fx.x, fx.y, dir, { duration: 1.5, scale: 1.1 });
+            w.spawnAttackBox({
+              owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '不跟随', w: 7.0, h: 2.5,
+              label: '一技能', airRange: [0, 10.0], duration: 0.15, dmg: 150, power: 1, orbType: '一技能',
+              vsAir: { eff: '浮空', param: 4.5, anim: '空中受击1' },
+              vsStand: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+              vsGround: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+              kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 10.0, kbDrag: 10.0,
+              pullEff: '中心吸附', pullX: 0.2 * dir, pullTime: 0.1, pullSpd: 35.0,
+              shakeType: '单次', shakeParam: 1, hitVfxType: '属性', hitVfxParam: 1,
+            });
+          } else if (f === 3) {
+            w.spawnAttackBox({
+              owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '不跟随', w: 6.0, h: 2.5,
+              label: '一技能', airRange: [0, 10.0], duration: 0.2, dmg: 150, power: 1, orbType: '一技能',
+              vsAir: { eff: '击飞', param: 14.0, anim: '空中受击1' },
+              vsStand: { eff: '击飞', param: 16.0, anim: '空中受击1' },
+              vsGround: { eff: '击飞', param: 16.0, anim: '空中受击1' },
+              kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 5.0, kbDrag: 10.0,
+              hitstop: 0.13, shakeType: '单次', shakeParam: 2, hitVfxType: '属性', hitVfxParam: 1,
+            });
+          }
+        } else {
+          // Enhanced S1 (一技能强化火)
+          if (f === 0) {
+            fx.moveHorizontal(17.5, 25.0);
+            fx.clampBounds = true;
+            fx.isProjectile = true;
+          } else if (f === 1 || f === 11) {
+            w.spawnPureVfx('fire_pit_big', fx.x, fx.y, dir, { duration: 1.6, scale: 1.65 });
+            w.spawnAttackBox({
+              owner: ch, ownerVfx: fx, x: fx.x - 2.0 * dir, y: fx.y, followType: '不跟随', w: 11.0, h: 4.5,
+              label: '一技能', airRange: [0, 10.0], duration: 0.15, dmg: 120, power: 1, orbType: '一技能',
+              vsAir: { eff: '浮空', param: 3.7, anim: '空中受击1' },
+              vsStand: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+              vsGround: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+              kbEff: '水平击退', kbPower: 2, kbDir: 1, kbSpd: 10.0, kbDrag: 10.0,
+              pullEff: '中心吸附', pullX: 3.0 * dir, pullTime: 0.1, pullSpd: 25.0,
+              shakeType: '单次', shakeParam: 1, hitVfxType: '属性', hitVfxParam: 1,
+            });
+          } else if (f === 2) {
+            w.spawnPureVfx('fire_pit_big', fx.x, fx.y, dir, { duration: 1.6, scale: 1.65 });
+            w.spawnAttackBox({
+              owner: ch, ownerVfx: fx, x: fx.x - 2.0 * dir, y: fx.y, followType: '不跟随', w: 12.0, h: 4.5,
+              label: '一技能', airRange: [0, 10.0], duration: 0.15, dmg: 180, power: 1, orbType: '一技能',
+              vsAir: { eff: '浮空', param: 4.7, anim: '空中受击1' },
+              vsStand: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+              vsGround: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+              kbEff: '水平击退', kbPower: 2, kbDir: 1, kbSpd: 10.0, kbDrag: 10.0,
+              pullEff: '中心吸附', pullX: 2.5 * dir, pullTime: 0.1, pullSpd: 35.0,
+              shakeType: '单次', shakeParam: 1, hitVfxType: '属性', hitVfxParam: 1,
+            });
+          } else if (f === 3) {
+            w.spawnAttackBox({
+              owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '不跟随', w: 8.0, h: 3.5,
+              label: '一技能', airRange: [0, 10.0], duration: 0.2, dmg: 180, power: 1, orbType: '一技能',
+              vsAir: { eff: '击飞', param: 14.0, anim: '空中受击1' },
+              vsStand: { eff: '击飞', param: 15.0, anim: '空中受击1' },
+              vsGround: { eff: '击飞', param: 15.0, anim: '空中受击1' },
+              kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 5.0, kbDrag: 10.0,
+              hitstop: 0.16, shakeType: '单次', shakeParam: 2, hitVfxType: '属性', hitVfxParam: 1,
+            });
+          }
+        }
+      },
+    });
+  },
+
+  _spawnComboWind(ch, world) {
+    const dir = ch.facing;
+    const tl = world.getVfxTimeline('组合技风') || {
+      duration: 1.538,
+      events: [
+        { t: 0.077, fn: 'B动画事件', int: 0 },
+        { t: 0.154, fn: 'B动画事件', int: 1 }, { t: 0.308, fn: 'B动画事件', int: 1 }, { t: 0.462, fn: 'B动画事件', int: 1 },
+        { t: 0.615, fn: 'B动画事件', int: 1 }, { t: 0.769, fn: 'B动画事件', int: 1 }, { t: 0.923, fn: 'B动画事件', int: 1 },
+        { t: 1.077, fn: 'B动画事件', int: 1 }, { t: 1.231, fn: 'B动画事件', int: 2 },
+      ],
+    };
+    world.spawnEffect({
+      owner: ch, x: clamp(ch.baseX + 8.0 * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX), y: ch.baseY,
+      facing: dir, animName: '组合技风', atlasId: 'procedural', unitySceneKey: 'wm_skill:组合技风', proceduralType: 'wm_combo_wind', timeline: tl,
+      onEvent(fx, _a, f, w) {
+        if (f === 0) fx.clampBounds = true;
+        else if (f === 1) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '不跟随', w: 14.0, h: 3.0,
+            label: '一技能', airRange: [0, 9.0], duration: 0.1, dmg: 80, power: 1, orbType: '一技能',
+            vsAir: { eff: '浮空', param: 3.5, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+            pullEff: '中心吸附', pullX: 0, pullTime: 0.1, pullSpd: 15.0,
+            shakeType: '单次', shakeParam: 1,
+          });
+        } else if (f === 2) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '不跟随', w: 14.0, h: 3.0,
+            label: '一技能', airRange: [0, 9.0], duration: 0.1, dmg: 100, power: 1, orbType: '一技能',
+            vsAir: { eff: '浮空', param: 4.5, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+            vsGrab: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+            breakGrabTag: '白面具抓取',
+            pullEff: '中心吸附', pullX: 0, pullTime: 0.1, pullSpd: 15.0,
+            shakeType: '单次', shakeParam: 2,
+          });
+        }
+      },
+    });
+  },
+
+  _spawnComboFire(ch, world) {
+    const dir = ch.facing;
+    const tl = world.getVfxTimeline('组合技火') || {
+      duration: 2.857,
+      events: [
+        { t: 0.071, fn: 'B动画事件', int: 0 },
+        { t: 0.143, fn: 'B动画事件', int: 1 }, { t: 0.286, fn: 'B动画事件', int: 1 }, { t: 0.429, fn: 'B动画事件', int: 1 },
+        { t: 0.571, fn: 'B动画事件', int: 1 }, { t: 0.714, fn: 'B动画事件', int: 1 }, { t: 0.857, fn: 'B动画事件', int: 1 },
+        { t: 1.0, fn: 'B动画事件', int: 1 }, { t: 1.143, fn: 'B动画事件', int: 1 }, { t: 1.286, fn: 'B动画事件', int: 1 },
+        { t: 1.357, fn: 'B动画事件', int: 11 }, { t: 1.429, fn: 'B动画事件', int: 2 },
+      ],
+    };
+    world.spawnEffect({
+      owner: ch, x: clamp(ch.baseX + 8.0 * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX), y: ch.baseY,
+      facing: dir, animName: '组合技火', atlasId: 'procedural', unitySceneKey: 'wm_skill:组合技火', proceduralType: 'wm_combo_fire', timeline: tl,
+      onEvent(fx, _a, f, w) {
+        if (f === 0) {
+          fx.clampBounds = true;
+          w.spawnPureVfx('fire_pit_big', fx.x, fx.y, dir, { duration: 2.2, scale: 2.0 });
+        } else if (f === 1) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '不跟随', w: 15.5, h: 3.5,
+            label: '一技能', airRange: [0, 10.0], duration: 0.1, dmg: 140, power: 1, orbType: '一技能',
+            vsAir: { eff: '浮空', param: 5.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+            pullEff: '中心吸附', pullX: 0, pullTime: 0.1, pullSpd: 15.0,
+            shakeType: '单次', shakeParam: 2, hitVfxType: '属性', hitVfxParam: 1,
+          });
+        } else if (f === 11) {
+          w.triggerRadialBlur(3.5, 0.5);
+          w.triggerScreenShake('定格', 1);
+          w.triggerScreenFlash('#f97316', 0.4, 0.3);
+        } else if (f === 2) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '不跟随', w: 15.5, h: 3.5,
+            label: '一技能', airRange: [0, 10.0], duration: 0.2, dmg: 250, power: 1, orbType: '一技能',
+            vsAir: { eff: '击飞', param: 15.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 16.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 16.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 5.0, kbDrag: 10.0,
+            hitstop: 0.1, shakeType: '暂无', shakeParam: 2, hitVfxType: '属性', hitVfxParam: 1,
+          });
+        }
+      },
+    });
+  },
+
+  _spawnUltEffect(ch, world) {
+    const dir = ch.facing;
+    // Exact 22-hit Gedo Statue / Ten-Tails Blast from 奥义特效_1
+    const events = [];
+    for (let t = 2.889; t <= 6.23; t += 0.1667) {
+      events.push({ t: Number(t.toFixed(4)), fn: 'B动画事件', int: 1 });
+    }
+    events.push({ t: 6.389, fn: 'B动画事件', int: 2 });
+    world.spawnEffect({
+      owner: ch, x: ch.baseX, y: ch.baseY, facing: dir, animName: '奥义特效',
+      atlasId: 'procedural', unitySceneKey: 'wm_skill:奥义特效', proceduralType: 'wm_ult_gedo', duration: 7.11,
+      timeline: { duration: 7.11, events },
+      onEvent(fx, _a, f, w) {
+        if (f === 1) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '跟随底座', w: 36.0, h: 5.5,
+            label: '奥义1段', airRange: [0, 15.0], duration: 0.2, dmg: 130, power: 1, orbType: '奥义',
+            vsAir: { eff: '击飞', param: 2.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+            hitVfxType: '属性', hitVfxParam: 2,
+          });
+        } else if (f === 2) {
+          w.triggerScreenFlash('#ffffff', 0.65, 0.35);
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '跟随底座', w: 38.0, h: 5.5,
+            label: '奥义2段', airRange: [0, 15.0], duration: 0.2, dmg: 280, power: 1, orbType: '奥义',
+            vsAir: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 5.0, kbDrag: 15.0,
+            hitstop: 0.2, hitVfxType: '属性', hitVfxParam: 2, hitFilter: '闪白',
+          });
+        }
+      },
+    });
+  },
+
+  // Exact 白面具_困难人机自定义
+  hardAiDecide(ch, aiState, dx, dy, target, world) {
+    const ks = ch.kitState;
+    if (aiState === '攻击' || aiState === '追击') {
+      if (ch.cd.s1 <= 0 && dx <= 16.5 && dy <= 2.5) return 'skill1';
+      if (ch.cd.s2 <= 0 && ks.s2EnhTimer <= 0 && dx <= 12.0 && dy <= 1.5) return 'skill2';
+      if (ch.cd.s2 <= 0 && ks.s2EnhTimer > 0 && dx <= 5.0 && dy <= 1.5) return 'skill2';
+      if (ch.specialForm === '虚化' && dx <= 12.0 && dy <= 1.5) return 'attack';
+      if ((ch.attackState === '普攻1段' || ch.attackState === '普攻2段') && dx <= 6.5 && dy <= 1.0) return 'attack';
+      if ((ch.attackState === '普攻3段' || ch.attackState === '普攻4段') && dx <= 9.0 && dy <= 1.0) return 'attack';
+    } else if (aiState === '走位') {
+      if (ch.cd.s2 <= 0 && ks.s2EnhTimer > 0 && dx <= 4.0 && dy <= 1.5) return 'skill2';
+    }
+    return null;
+  },
+};
+
+
+  /* ===== src/engine/characters/edo_tobirama.js ===== */
+/* src/engine/characters/edo_tobirama.js */
+
+/**
+ * 《HTML火影1.0》千手扉间 [秽土转生 · 死二]
+ * Core battle logic module
+ *
+ * Signature mechanics faithfully reproduced:
+ * - 1A..5A + 5A↑ -> 6A Water Slam (`普攻6段`)!
+ * - 2A Kunai (`普攻苦无`) applies 4.0s Flying Raijin Mark (`飞雷神标记计时`) driving energy bar!
+ * - 3A & S1 & Combo auto-teleport behind marked enemy (`target.x - 3*dir`)!
+ * - S1 (`一技能结印` -> Clone 3-stage Flying Raijin Slashes + Stage 3 Sword Wave `剑气特效` 3 hits!)
+ *   - Pressing S1 again during S1-1 (`组合技可接`) sets `分身是否长按 = true` -> auto-chains all 3 slashes!
+ *   - Pressing Attack during S1-1/2/3 (`普攻可接`) switches to Real-Body Flying Raijin Slash!
+ * - S2 (`二技能1段`, CD 10s): Dash Grab & Water Slam (if missed, skips to miss recovery!)
+ * - Combo (S2 -> S1): Spawns Combo Clone that executes grab & slam, enabling S2 Swap (`二技能换位`, 2.0s yellow bar)!
+ * - Ult (`奥义` 互乘起爆符): Massive multi-stage tandem paper bomb explosions!
+ */
+
+const TB_AUDIO = {
+  a1: ['assets/audio/tb_1a.mp3', 'assets/audio/tb_1a_2.mp3', 'assets/audio/tb_1a_3.mp3', 'assets/audio/tb_1a_4.mp3'],
+  a2: ['assets/audio/tb_2a.mp3', 'assets/audio/tb_2a_2.mp3', 'assets/audio/tb_2a_3.mp3', 'assets/audio/tb_2a_4.mp3'],
+  a3: ['assets/audio/tb_3a.mp3', 'assets/audio/tb_3a_2.mp3', 'assets/audio/tb_3a_3.mp3', 'assets/audio/tb_3a_4.mp3'],
+  a4: ['assets/audio/tb_4a.mp3', 'assets/audio/tb_4a_2.mp3', 'assets/audio/tb_4a_3.mp3'],
+  a5: ['assets/audio/tb_5a.mp3', 'assets/audio/tb_5a_2.mp3'],
+  s1_1: ['assets/audio/tb_s1_1.mp3'],
+  s1_2: ['assets/audio/tb_s1_2.mp3', 'assets/audio/tb_s1_2_2.mp3'],
+  s1_3: ['assets/audio/tb_s1_3.mp3', 'assets/audio/tb_s1_3_2.mp3'],
+  s1_3_hold: ['assets/audio/tb_s1_3_hold.mp3'],
+  s2: ['assets/audio/tb_s2.mp3', 'assets/audio/tb_s2_2.mp3', 'assets/audio/tb_s2_3.mp3', 'assets/audio/tb_s2_4.mp3'],
+  s2hit: ['assets/audio/tb_s2_hit.mp3'],
+  s2swap: ['assets/audio/tb_s2_swap.mp3'],
+  raijin: ['assets/audio/tb_raijin.mp3'],
+  ult: ['assets/audio/tb_ult.mp3'],
+};
+
+function playTbSfx(world, key, channel = 'voice') {
+  const list = TB_AUDIO[key];
+  if (list && list.length) world.playSfx(world.rng.pick(list), channel);
+}
+
+const EdoTobiramaKit = {
+  id: 'edo_tobirama',
+
+  init(ch) {
+    ch.kitState = {
+      markTimer: 0.0,       // 飞雷神标记计时 (4.0s)
+      markedEnemy: null,    // 普攻标记敌方
+      s2GrabHit: false,     // 二技能抓取命中
+      currentClone: null,   // 当前分身 (S1)
+      comboClone: null,     // 组合技分身 (S2+S1)
+      s1HoldQueued: false,  // 长按一技能自动触发三段连斩队列
+    };
+  },
+
+  update(ch, dt, world) {
+    const ks = ch.kitState;
+
+    // 1. S1 yellow bar (3.0s window for stage 2 / stage 3)
+    if (ch.s1Stage3Timer > 0) {
+      ch.yellowBars.s1 = clamp(ch.s1Stage3Timer / 3.0, 0, 1);
+      ch.yellowSecs.s1 = ch.s1Stage3Timer;
+    } else if (ch.s1Stage2Timer > 0) {
+      ch.yellowBars.s1 = clamp(ch.s1Stage2Timer / 3.0, 0, 1);
+      ch.yellowSecs.s1 = ch.s1Stage2Timer;
+    } else {
+      ch.yellowBars.s1 = 0;
+      ch.yellowSecs.s1 = 0;
+    }
+
+    // 2. S2 yellow bar (2.0s swap window) + swap icon
+    if (ch.s2Stage2Timer > 0) {
+      ch.yellowBars.s2 = clamp(ch.s2Stage2Timer / 2.0, 0, 1);
+      ch.yellowSecs.s2 = ch.s2Stage2Timer;
+      ch.uiIcons.s2 = 'assets/ui/icon_tb_s1b.webp';
+    } else {
+      ch.yellowBars.s2 = 0;
+      ch.yellowSecs.s2 = 0;
+      ch.uiIcons.s2 = ch.config?.icons?.skill2 || 'assets/ui/icon_tb_s2.webp';
+    }
+
+    // 3. Flying Raijin Mark Timer -> energy bar
+    if (ks.markTimer > 0 && !ch.isFrozen) {
+      ks.markTimer -= dt;
+      ch.energy = clamp((ks.markTimer * 100.0) / 4.0, 0, 100);
+      if (ks.markTimer <= 0 || ks.markedEnemy?.isDead) {
+        ks.markTimer = 0;
+        ch.energy = 0;
+        ks.markedEnemy = null;
+      }
+    }
+  },
+
+  updateArmor(ch) {
+    if (ch.armorLevel < 3 && ch.currentAnim === '奥义') ch.armorLevel = 3;
+    if (
+      ch.armorLevel !== 1 &&
+      !ch.isSuperArmor &&
+      ['一技能1段', '二技能1段', '一技能2段', '一技能3段', '组合技', '一技能结印'].includes(ch.currentAnim)
+    ) {
+      ch.armorLevel = 1;
+    }
+    if (
+      ch.armorLevel >= 1 &&
+      !ch.isSuperArmor &&
+      ['普攻1段', '普攻2段', '普攻3段', '普攻4段', '普攻5段', '强化普攻'].includes(ch.currentAnim)
+    ) {
+      ch.armorLevel = 0;
+    }
+  },
+
+  // ==================== INPUT HANDLERS ====================
+  useAttack(ch, world) {
+    if (ch.attackState === '无') {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('普攻1段', '普攻1段', 0, true, world);
+      return true;
+    }
+    if (ch.attackState === '普攻1段' && ch.cancel.attack) {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('普攻2段', '普攻2段', 0, true, world);
+      return true;
+    }
+    if (ch.attackState === '普攻2段' && ch.cancel.attack) {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('普攻3段', '普攻3段', 0, true, world);
+      return true;
+    }
+    if (ch.attackState === '普攻3段' && ch.cancel.attack) {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('普攻4段', '普攻4段', 0, true, world);
+      return true;
+    }
+    if (ch.attackState === '普攻4段' && ch.cancel.attack) {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('普攻5段', '普攻5段', 0, true, world);
+      return true;
+    }
+    // 5A↑ -> 6A Water Slam!
+    if (ch.attackState === '普攻5段' && ch.cancel.combo && ch.inputDir.y > 0) {
+      ch.cancel.combo = false;
+      ch.enterAttackStage('普攻6段', '普攻6段', 0, true, world);
+      return true;
+    }
+    // Real-body S1 override (pressing A during S1 seal/clone states)
+    if (ch.attackState === '一技能1段' && ch.cancel.attack) {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('一技能1段', '一技能1段', 0, true, world);
+      return true;
+    }
+    if (ch.attackState === '一技能2段' && ch.cancel.attack) {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('一技能2段', '一技能2段', 0, true, world);
+      return true;
+    }
+    if (ch.attackState === '一技能3段' && ch.cancel.attack) {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('一技能3段', '一技能3段', 0, true, world);
+      return true;
+    }
+    return false;
+  },
+
+  _airLandFlash(ch, world) {
+    if (ch.airHeight > 0.2) {
+      ch.land();
+      world.spawnPureVfx('tb_raijin_flash', ch.baseX, ch.baseY, ch.facing, {
+        atlasId: 'edo_tobirama', animKey: 'tb_raijin_flash', duration: 0.45, scale: 1.4,
+      });
+    }
+  },
+
+  useComboShortcut(ch, world) {
+    // Dedicated anti-ghosting Combo Shortcut (`H`): executes 死二 S2 -> S1 Combo Clone!
+    const s1Avail = ch.cd.s1 <= 0 || ch.s1Stage2Timer > 0 || ch.s1Stage3Timer > 0;
+    const canStart = ch.attackState === '二技能1段' || ((ch.attackState === '无' || ch.cancel.s2) && ch.cd.s2 <= 0);
+    if (!canStart || !s1Avail) return false;
+    ch.setCooldown('二技能', 10.0);
+    if (ch.s1Stage3Timer > 0) {
+      ch.setCooldown('一技能', 13.0);
+      ch.s1Stage3Timer = 0;
+    } else if (ch.s1Stage2Timer > 0) {
+      ch.setCooldown('一技能', 14.0);
+      ch.s1Stage2Timer = 0;
+      ch.s1Stage3Timer = 3.0;
+    } else {
+      ch.setCooldown('一技能', 14.0);
+      ch.s1Stage2Timer = 3.0;
+    }
+    ch.enterAttackStage('组合技', '组合技', 0, true, world);
+    return true;
+  },
+
+  useSkill1(ch, world, ctx = {}) {
+    const ks = ch.kitState;
+    const isFresh = ctx.isFresh !== false;
+    // 1. Combo (S2 -> S1) checked FIRST with generous anti-ghosting window!
+    if (
+      ch.attackState === '二技能1段' &&
+      (ch.cancel.combo || (ch.animTime <= 0.36 && (isFresh || ctx.slidePair === 'skill2->skill1'))) &&
+      (ch.cd.s1 <= 0 || ch.s1Stage3Timer > 0 || ch.s1Stage2Timer > 0) &&
+      true
+    ) {
+      ch.setCooldown('二技能', 10.0);
+      if (ch.s1Stage3Timer > 0) {
+        ch.setCooldown('一技能', 13.0);
+        ch.s1Stage3Timer = 0;
+      } else if (ch.s1Stage2Timer > 0) {
+        ch.setCooldown('一技能', 14.0);
+        ch.s1Stage2Timer = 0;
+        ch.s1Stage3Timer = 3.0;
+      } else {
+        ch.setCooldown('一技能', 14.0);
+        ch.s1Stage2Timer = 3.0;
+      }
+      ch.enterAttackStage('组合技', '组合技', 0, true, world);
+      return true;
+    }
+    // 2. Hold / Auto-chain 3-slash clone (holding U >= 0.14s OR pressing U during 一技能1段!)
+    if (ch.attackState === '一技能1段' && (ch.cancel.combo || (ctx.held && ch.animTime >= 0.14))) {
+      if (ks.currentClone?.alive) {
+        if (!ks.currentClone.state.holdChain) {
+          ch.setCooldown('一技能', 13.0);
+          ch.s1Stage2Timer = 0;
+          ks.currentClone.state.holdChain = true;
+          ks.s1HoldQueued = false;
+          world.showSubtitle('飞雷神 · 三段连斩！', 1.1);
+          return true;
+        }
+        return false;
+      }
+      // Clone not spawned yet (still sealing before t=0.286s): queue hold-chain immediately!
+      ks.s1HoldQueued = true;
+      return false;
+    }
+    // 3. Stage 1
+    if ((ch.attackState === '无' || ch.cancel.s1) && ch.cd.s1 <= 0 && ch.s1Stage2Timer <= 0 && ch.s1Stage3Timer <= 0) {
+      this._airLandFlash(ch, world);
+      ks.s1HoldQueued = false;
+      ch.enterAttackStage('一技能1段', '一技能结印', 0, true, world);
+      ch.setCooldown('一技能', 14.0);
+      ch.s1Stage2Timer = 3.0;
+      return true;
+    }
+    // 4. Stage 2 (require fresh tap so holding U on Stage 1 triggers hold-chain instead of wasting Stage 2!)
+    if (isFresh && (ch.attackState === '无' || ch.cancel.s1) && ch.s1Stage2Timer > 0) {
+      this._airLandFlash(ch, world);
+      ks.s1HoldQueued = false;
+      if (false) {
+        ch.setCooldown('一技能', 0.5);
+        ch.s1Stage2Timer = 0;
+      } else {
+        ch.setCooldown('一技能', 14.0);
+        ch.s1Stage2Timer = 0;
+        ch.s1Stage3Timer = 3.0;
+      }
+      ch.enterAttackStage('一技能2段', '一技能结印', 0, true, world);
+      return true;
+    }
+    // 5. Stage 3 (require fresh tap)
+    if (isFresh && (ch.attackState === '无' || ch.cancel.s1) && ch.s1Stage3Timer > 0) {
+      this._airLandFlash(ch, world);
+      ks.s1HoldQueued = false;
+      ch.setCooldown('一技能', 13.0);
+      ch.s1Stage3Timer = 0;
+      ch.enterAttackStage('一技能3段', '一技能结印', 0, true, world);
+      return true;
+    }
+    return false;
+  },
+
+  useSkill2(ch, world) {
+    const ks = ch.kitState;
+    // 1. Swap with Combo Clone (二技能换位)
+    if ((ch.attackState === '无' || ch.cancel.s2) && ch.s2Stage2Timer > 0) {
+      if (!ks.comboClone?.alive || !ks.comboClone.state.canSwap) return false;
+      ch.s2Stage2Timer = 0;
+      ch.enterAttackStage('二技能换位', '二技能换位', 0, true, world);
+      return true;
+    }
+    // 2. Normal S2
+    if ((ch.attackState === '无' || ch.cancel.s2) && ch.cd.s2 <= 0) {
+      if (false) {
+        ch.setCooldown('二技能', 10.0);
+        ch.enterAttackStage('组合技', '组合技', 0, true, world);
+      } else {
+        this._airLandFlash(ch, world);
+        ch.setCooldown('二技能', 10.0);
+        ch.enterAttackStage('二技能1段', '二技能1段', 0, true, world);
+      }
+      return true;
+    }
+    return false;
+  },
+
+  onHitCallback(ch, cbName, victim, world) {
+    if (cbName === '普攻标记') {
+      const ks = ch.kitState;
+      ks.markedEnemy = victim;
+      ks.markTimer = 4.0;
+      world.showSubtitle('飞雷神印记！', 2.0);
+      world.spawnPureVfx('tb_raijin_mark', victim.baseX, victim.baseY, ch.facing, {
+        atlasId: 'edo_tobirama',
+        animKey: 'tb_raijin_mark',
+        unitySceneKey: 'tb_pure:飞雷神标记',
+        zOffset: 3.5,
+        duration: ks.markTimer,
+        followChar: victim,
+        scale: 1.0,
+      });
+    }
+  },
+
+  onGrabCallback(ch, cbName) {
+    if (cbName === '二技能抓取命中检测' && !ch.kitState.s2GrabHit) {
+      ch.kitState.s2GrabHit = true;
+    }
+  },
+
+  // ==================== EXACT A动画事件 ====================
+  onAnimEvent(ch, anim, f, world) {
+    const dir = ch.facing;
+    const ks = ch.kitState;
+
+    if (anim === '普攻1段') {
+      if (f === 1) {
+        ch.dashHorizontal(1.0, 25.0, 15.0);
+        playTbSfx(world, 'a1');
+      } else if (f === 2) {
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 1.0 * dir, y: ch.baseY, followType: '跟随底座', w: 7.5, h: 1.5,
+          label: '普攻1段', airRange: [0, 5.0], duration: 0.15, dmg: 140, power: 0, orbType: '普攻',
+          vsAir: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+          vsStand: { eff: '僵直', param: 0.5, anim: '地面受击1' },
+          kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 18.0, kbDrag: 5.0,
+          shakeType: '单次', shakeParam: 1, hitVfxType: '斩击', hitVfxParam: 3,
+        });
+      }
+    } else if (anim === '普攻2段') {
+      if (f === 1) {
+        ch.dashHorizontal(1.2, 20.0, 20.0);
+        playTbSfx(world, 'a2');
+      } else if (f === 2) {
+        world.spawnDust('dash', ch.baseX, ch.baseY, dir);
+        this._spawnKunai(ch, world);
+      }
+    } else if (anim === '普攻3段') {
+      if (f === 0) playTbSfx(world, 'a3');
+      else if (f === 1) {
+        world.spawnPureVfx('tb_raijin_flash', ch.baseX, ch.baseY, dir, { atlasId: 'edo_tobirama', animKey: 'tb_raijin_flash', duration: 0.45, scale: 1.4 });
+        ch.setVanish(0.35);
+        ch.teleportX(8.0);
+      } else if (f === 2) {
+        if (ks.markedEnemy && !ks.markedEnemy.isDead) {
+          ch.setFacing(ks.markedEnemy.facing);
+          ch.baseX = clamp(ks.markedEnemy.baseX - 3.0 * ch.facing, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+          ch.baseY = ks.markedEnemy.baseY;
+        }
+      } else if (f === 3) {
+        world.spawnPureVfx('tb_raijin_flash', ch.baseX, ch.baseY, ch.facing, { atlasId: 'edo_tobirama', animKey: 'tb_raijin_flash', duration: 0.45, scale: 1.4 });
+        ch.dashHorizontal(4.0, 20.0, 12.0);
+      } else if (f === 4) {
+        world.spawnDust('dash', ch.baseX + 2.0 * ch.facing, ch.baseY, ch.facing);
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX - 1.0 * ch.facing, y: ch.baseY, followType: '跟随底座', w: 12.0, h: 1.5,
+          label: '普攻3段', airRange: [0, 5.5], duration: 0.18, dmg: 170, power: 0, orbType: '普攻',
+          vsAir: { eff: '击飞', param: 7.0, anim: '空中受击1' },
+          vsStand: { eff: '击飞', param: 10.0, anim: '空中受击1' },
+          vsGround: { eff: '击飞', param: 11.0, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 35.0, kbDrag: 8.5,
+          hitstop: 0.1, shakeType: '单次', shakeParam: 2, hitVfxType: '斩击', hitVfxParam: 3,
+        });
+      }
+    } else if (anim === '普攻4段') {
+      if (f === 1) {
+        ch.dashHorizontal(1.5, 20.0, 20.0);
+        playTbSfx(world, 'a4');
+      } else if (f === 2) {
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 0.6 * dir, y: ch.baseY, followType: '跟随底座', w: 10.0, h: 1.5,
+          label: '普攻2段', airRange: [0, 6.0], duration: 0.1, dmg: 140, power: 0, orbType: '普攻',
+          vsAir: { eff: '击飞', param: 4.0, anim: '空中受击1' },
+          vsStand: { eff: '击飞', param: 9.0, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 22.0, kbDrag: 8.0,
+          hitstop: 0.05, shakeType: '单次', shakeParam: 1, hitVfxType: '斩击', hitVfxParam: 3,
+        });
+      } else if (f === 3) {
+        ch.dashHorizontal(1.8, 25.0, 20.0);
+      } else if (f === 4) {
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX, y: ch.baseY, followType: '跟随底座', w: 13.0, h: 1.5,
+          label: '普攻2段', airRange: [0, 6.0], duration: 0.1, dmg: 160, power: 0, orbType: '普攻',
+          vsAir: { eff: '击飞', param: 7.5, anim: '空中受击1' },
+          vsStand: { eff: '击飞', param: 12.0, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 15.0, kbDrag: 5.0,
+          hitstop: 0.1, shakeType: '单次', shakeParam: 1, hitVfxType: '斩击', hitVfxParam: 3,
+        });
+      }
+    } else if (anim === '普攻5段') {
+      if (f === 2) {
+        playTbSfx(world, 'a5');
+        this._spawn5aClone(ch, world);
+      }
+    } else if (anim === '普攻6段') {
+      if (f === 1) {
+        ch.setVanish(0.25);
+        playTbSfx(world, 'a5');
+        world.spawnPureVfx('tb_raijin_flash', ch.baseX, ch.baseY, dir, { atlasId: 'edo_tobirama', animKey: 'tb_raijin_flash', duration: 0.45, scale: 1.4 });
+        ch.teleportX(10.0);
+        ch.hover(4.0);
+        ch.flipSelf();
+      } else if (f === 11) {
+        world.spawnPureVfx('tb_raijin_flash', ch.baseX, ch.baseY, ch.facing, { atlasId: 'edo_tobirama', animKey: 'tb_raijin_flash', zOffset: 4.0, duration: 0.45, scale: 1.4 });
+      } else if (f === 12) {
+        world.spawnPureVfx('tb_water_pool', ch.baseX + 11.0 * ch.facing, ch.baseY, ch.facing, { atlasId: 'edo_tobirama', animKey: 'tb_water_pool', duration: 1.24, scale: 1.4 });
+      } else if (f === 2) {
+        world.triggerScreenShake('上下', 2);
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 7.0 * ch.facing, y: ch.baseY, followType: '不跟随', w: 15.0, h: 2.0,
+          label: '普攻', airRange: [0, 8.5], duration: 0.2, dmg: 200, power: 0, orbType: '普攻',
+          vsAir: { eff: '击飞', param: 15.0, anim: '空中受击1' },
+          vsStand: { eff: '击飞', param: 17.0, anim: '空中受击1' },
+          vsGround: { eff: '击飞', param: 17.0, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 0, kbDir: -1, kbSpd: 5.0, kbDrag: 10.0,
+          hitstop: 0.2, shakeType: '单次', shakeParam: 2, hitVfxType: '属性', hitVfxParam: 3,
+        });
+      } else if (f === 3) {
+        ch.dashHorizontal(2.0, -20.0, 15.0);
+        ch.jump(6.0, -25.0, 20.0);
+      } else if (f === 4) {
+        ch.land();
+        world.spawnDust('land', ch.baseX, ch.baseY, ch.facing);
+      }
+    } else if (anim === '一技能结印') {
+      if (f === 1) {
+        ch.land();
+        ks.currentClone = null;
+      } else if (f === 2) {
+        const stageAnim =
+          ch.attackState === '一技能1段' ? '一技能1段' :
+          ch.attackState === '一技能2段' ? '一技能2段' : '一技能3段';
+        ks.currentClone = this._spawnS1Clone(ch, stageAnim, world);
+        if (stageAnim === '一技能1段' && ks.s1HoldQueued && ks.currentClone) {
+          ks.s1HoldQueued = false;
+          ks.currentClone.state.holdChain = true;
+          ch.setCooldown('一技能', 13.0);
+          ch.s1Stage2Timer = 0;
+          world.showSubtitle('飞雷神 · 三段连斩！', 1.1);
+        }
+      }
+    } else if (anim === '一技能1段' || anim === '一技能2段' || anim === '一技能3段') {
+      const stNum = anim === '一技能1段' ? 1 : anim === '一技能2段' ? 2 : 3;
+      if (f === 1) {
+        playTbSfx(world, stNum === 1 ? 's1_1' : stNum === 2 ? 's1_2' : 's1_3');
+        ch.setVanish(stNum === 1 ? 0.25 : 0.3);
+        world.spawnPureVfx('tb_raijin_flash', ch.baseX, ch.baseY, dir, {
+          atlasId: 'edo_tobirama', animKey: 'tb_raijin_flash', unitySceneKey: 'tb_pure:飞雷神闪光', duration: 0.45, scale: 1.0,
+        });
+      } else if (f === 11) {
+        if (ks.markedEnemy && !ks.markedEnemy.isDead) {
+          ch.setFacing(ks.markedEnemy.facing);
+          ch.baseX = clamp(ks.markedEnemy.baseX - 3.0 * ch.facing, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+          ch.baseY = ks.markedEnemy.baseY;
+        } else {
+          ch.teleportX(stNum === 1 ? 6.0 : 7.0);
+        }
+      } else if (f === 2) {
+        world.spawnPureVfx('tb_raijin_flash', ch.baseX, ch.baseY, ch.facing, { atlasId: 'edo_tobirama', animKey: 'tb_raijin_flash', duration: 0.45, scale: 1.4 });
+        ch.dashHorizontal(stNum === 1 ? 7.0 : 6.0, 45.0, 25.0);
+      } else if (f === 3) {
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX - (stNum === 1 ? 3.0 : 4.0) * ch.facing, y: ch.baseY, followType: '跟随底座',
+          w: 22.0, h: 2.0, label: '一技能', airRange: [0, stNum === 1 ? 5.0 : 5.5], duration: stNum === 1 ? 0.2 : 0.25,
+          dmg: 300, power: 1, orbType: '一技能',
+          vsAir: stNum === 3 ? { eff: '浮空', param: 3.0, anim: '空中受击1' } : { eff: '击飞', param: stNum === 1 ? 8.0 : 9.0, anim: '空中受击1' },
+          vsStand: { eff: '僵直', param: stNum === 2 ? 1.6 : 1.4, anim: '地面受击2' },
+          vsGround: stNum === 1 ? { eff: '触地', param: 1.4, anim: '地面受击1' } : { eff: '击飞', param: 12.0, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: stNum === 2 ? 25.0 : 20.0, kbDrag: 6.0,
+          hitstop: 0.2, shakeType: '单次', shakeParam: 2, hitVfxType: '斩击', hitVfxParam: 3, hitFilter: '闪白',
+        });
+      } else if (f === 4) {
+        world.spawnDust('dash', ch.baseX + 1.0 * ch.facing, ch.baseY, ch.facing);
+        if (stNum === 3) {
+          this._spawnSwordWave(ch, ch.baseX - 6.0 * ch.facing, ch.baseY, ch.facing, world);
+        }
+      }
+    } else if (anim === '二技能1段') {
+      if (f === 1) {
+        ch.land();
+        ks.s2GrabHit = false;
+        playTbSfx(world, 's2');
+      } else if (f === 2) {
+        world.spawnPureVfx('tb_raijin_flash', ch.baseX, ch.baseY, dir, { atlasId: 'edo_tobirama', animKey: 'tb_raijin_flash', duration: 0.4, scale: 1.3 });
+        world.spawnDust('dash', ch.baseX, ch.baseY, dir);
+        ch.dashHorizontal(12.0, 75.0, 60.0);
+        ch.setInvuln(0.2);
+        world.spawnGrabBox({
+          owner: ch, x: ch.baseX, y: ch.baseY, followType: '跟随底座', w: 8.0, h: 2.0,
+          label: '二技能', airRange: [0, 6.0], duration: 0.35, dmg: 300, power: 2, orbType: '二技能',
+          canGrabGround: true, grabTag: '死二二技能抓取', grabEff: '跟随抓取', grabHeight: 0.5,
+          grabAnim: '抓取受击2', grabTime: 2.0, breakGrabTag: '死二二技能抓取', grabOffsetX: 3.5 * dir,
+          shakeType: '单次', shakeParam: 2, grabCallback: '二技能抓取命中检测',
+        });
+      } else if (f === 3) {
+        if (!ks.s2GrabHit) {
+          ch.enterAttackStage('二技能1段', '二技能1段', 66, false, world);
+        }
+      } else if (f === 4) {
+        playTbSfx(world, 's2hit');
+        world.spawnGrabBox({
+          owner: ch, x: ch.baseX + 1.0 * dir, y: ch.baseY, followType: '跟随底座', w: 10.0, h: 2.5,
+          label: '二技能', airRange: [0, 5.0], duration: 0.15, dmg: 50, power: 2, orbType: '二技能',
+          canGrabGround: false, grabTag: '死二二技能抓取', grabEff: '固定抓取', grabHeight: 0.0,
+          grabAnim: '地面受击2', grabTime: 1.5, breakGrabTag: '死二二技能抓取', grabOffsetX: 5.0 * dir,
+          shakeType: '单次', shakeParam: 1,
+        });
+        world.spawnPureVfx('tb_ground_water', clamp(ch.baseX + 6.0 * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX), ch.baseY, dir, {
+          atlasId: 'extra', animKey: 'tb_ground_water', unitySceneKey: 'tb_skill:二技能地面水', duration: 2.0, scale: 1.0,
+        });
+      } else if (f === 5) {
+        world.spawnDust('dash', ch.baseX, ch.baseY, dir);
+        ch.dashHorizontal(2.0, 20.0, 25.0);
+        ch.jump(4.0, 25.0, 20.0);
+      } else if (f === 6) {
+        ch.jump(1.5, -25.0, 20.0);
+      } else if (f === 71) {
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 2.0 * dir, y: ch.baseY, followType: '跟随底座', w: 8.0, h: 2.0,
+          label: '二技能', airRange: [0, 5.0], duration: 0.15, dmg: 100, power: 1, orbType: '二技能',
+          vsAir: { eff: '浮空', param: 2.0, anim: '空中受击1' },
+          vsStand: { eff: '击飞', param: 10.0, anim: '空中受击1' },
+          vsGround: { eff: '击飞', param: 10.0, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 2, kbDir: 1, kbSpd: 5.0, kbDrag: 16.0,
+          shakeType: '单次', shakeParam: 2, hitVfxType: '属性', hitVfxParam: 3,
+        });
+      } else if (f === 72) {
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 2.0 * dir, y: ch.baseY, followType: '跟随底座', w: 9.0, h: 2.0,
+          label: '二技能', airRange: [0, 7.0], duration: 0.15, dmg: 150, power: 1, orbType: '二技能',
+          vsAir: { eff: '击飞', param: 13.0, anim: '空中受击1' },
+          vsStand: { eff: '击飞', param: 16.0, anim: '空中受击1' },
+          vsGround: { eff: '击飞', param: 16.0, anim: '空中受击1' },
+          vsGrab: { eff: '击飞', param: 16.0, anim: '空中受击1' },
+          breakGrabTag: '死二二技能抓取',
+          kbEff: '水平击退', kbPower: 2, kbDir: 1, kbSpd: 10.0, kbDrag: 16.0,
+          hitstop: 0.25, shakeType: '定格', shakeParam: 1, hitVfxType: '属性', hitVfxParam: 3,
+        });
+      } else if (f === 8) {
+        ch.dashHorizontal(2.0, -20.0, 15.0);
+        ch.land();
+      }
+    } else if (anim === '组合技') {
+      if (f === 1) {
+        ks.comboClone = null;
+        playTbSfx(world, 'a3');
+      } else if (f === 2) {
+        ks.comboClone = this._spawnComboClone(ch, world);
+      }
+    } else if (anim === '二技能换位') {
+      if (f === 1) {
+        ch.land();
+        playTbSfx(world, 's2swap');
+      } else if (f === 2) {
+        world.spawnPureVfx('tb_raijin_flash', ch.baseX, ch.baseY, dir, { atlasId: 'edo_tobirama', animKey: 'tb_raijin_flash', duration: 0.45, scale: 1.4 });
+        ch.setVanish(0.35);
+      } else if (f === 3 && ks.comboClone?.alive) {
+        ch.baseX = clamp(ks.comboClone.x, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+        ch.baseY = clamp(ks.comboClone.y, WORLD.MAP_Y_MIN, WORLD.MAP_Y_MAX);
+        world.spawnPureVfx('tb_raijin_flash', ch.baseX, ch.baseY, dir, { atlasId: 'edo_tobirama', animKey: 'tb_raijin_flash', duration: 0.45, scale: 1.4 });
+        ks.comboClone.alive = false;
+        world.spawnPureVfx('fx_smoke_poof', ch.baseX, ch.baseY, dir, { atlasId: 'shared', animKey: 'fx_smoke_poof', duration: 0.45, scale: 1.1 });
+      }
+    } else if (anim === '奥义') {
+      if (f === 1) {
+        world.triggerTimeStop(ch, 0.8);
+        world.triggerCameraCloseup(ch.baseX, ch.bodyY + 3.0, 20.0, 2.0, 0.9, 20.0, false);
+        playTbSfx(world, 'ult');
+      } else if (f === 2) {
+        this._spawnUltEffect(ch, world);
+      } else if (f === 21) {
+        ch.setVanish(null);
+      } else if (f === 3) {
+        ch.animFrozen = true;
+      } else if (f === 4) {
+        world.spawnPureVfx('tb_raijin_flash', ch.baseX, ch.baseY, dir, { atlasId: 'edo_tobirama', animKey: 'tb_raijin_flash', duration: 0.45, scale: 1.5 });
+      } else if (f === 5) {
+        world.restoreCamera();
+      } else if (f === 6) {
+        ch.endInvuln();
+      }
+    }
+  },
+
+  // ==================== EXACT 死二特效脚本 SPAWNERS ====================
+  _spawnKunai(ch, world) {
+    const dir = ch.facing;
+    const tl = world.getVfxTimeline('死二技能特效:普攻苦无') || {
+      duration: 0.56,
+      events: [{ t: 0.04, fn: 'B动画事件', int: 1 }, { t: 0.16, fn: 'B动画事件', int: 2 }],
+    };
+    world.spawnEffect({
+      owner: ch, x: ch.baseX + 3.0 * dir, y: ch.baseY, facing: dir, animName: '普攻苦无',
+      atlasId: 'extra', spriteAnimKey: 'tb_kunai', unitySceneKey: 'tb_skill:普攻苦无', timeline: tl, state: { marked: false },
+      onHitCallback(cb, owner, enemy, w) {
+        if (cb === '普攻标记' && !this.state.marked) {
+          this.state.marked = true;
+          EdoTobiramaKit.onHitCallback(owner, '普攻标记', enemy, w);
+        }
+      },
+      onEvent(fx, _a, f, w) {
+        if (f === 1) {
+          fx.moveHorizontal(13.0, 60.0);
+          fx.isProjectile = true;
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x - 2.0 * dir, y: fx.y, followType: '跟随底座', w: 6.0, h: 1.5,
+            label: '普攻', airRange: [0, 5.0], duration: 0.2, dmg: 80, power: 0, orbType: '普攻',
+            vsAir: { eff: '击飞', param: 4.0, anim: '空中受击1' },
+            vsStand: { eff: '僵直', param: 0.5, anim: '地面受击1' },
+            kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 28.0, kbDrag: 5.0,
+            shakeType: '单次', shakeParam: 1, hitVfxType: '斩击', hitVfxParam: 3, hitCallback: '普攻标记',
+          });
+        } else if (f === 2) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x - 5.0 * dir, y: fx.y, followType: '跟随底座', w: 12.0, h: 1.5,
+            label: '普攻', airRange: [0, 6.0], duration: 0.2, dmg: 80, power: 0, orbType: '普攻',
+            vsAir: { eff: '击飞', param: 6.0, anim: '空中受击1' },
+            vsStand: { eff: '僵直', param: 0.62, anim: '地面受击1' },
+            kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 18.0, kbDrag: 8.0,
+            shakeType: '单次', shakeParam: 1, hitVfxType: '斩击', hitVfxParam: 3, hitCallback: '普攻标记',
+          });
+        }
+      },
+    });
+  },
+
+  _spawn5aClone(ch, world) {
+    const dir = ch.facing;
+    const wallAhead = (ch.baseX < WORLD.MAP_X_MIN + 2.0 && dir === -1) || (ch.baseX > WORLD.MAP_X_MAX - 2.0 && dir === 1);
+    const sx = clamp(wallAhead ? ch.baseX - 6.0 * dir : ch.baseX + 12.0 * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+    const cDir = wallAhead ? dir : -dir;
+    const tl = world.getVfxTimeline('死二技能特效:普攻分身') || {
+      duration: 1.333,
+      events: [{ t: 0.1, fn: 'B动画事件', int: 1 }, { t: 0.4, fn: 'B动画事件', int: 11 }, { t: 0.45, fn: 'B动画事件', int: 2 }, { t: 0.7, fn: 'B动画事件', int: 3 }, { t: 1.0, fn: 'B动画事件', int: 4 }],
+    };
+    world.spawnEffect({
+      owner: ch, x: sx, y: ch.baseY, facing: cDir, animName: '普攻分身',
+      atlasId: 'extra', spriteAnimKey: 'tb_clone_5a', unitySceneKey: 'tb_skill:普攻分身', timeline: tl,
+      onEvent(fx, _a, f, w) {
+        if (f === 1) {
+          w.spawnPureVfx('fx_smoke_poof', fx.x, fx.y, cDir, { atlasId: 'shared', animKey: 'fx_smoke_poof', zOffset: 4.5, duration: 0.45 });
+        } else if (f === 11) {
+          w.spawnPureVfx('tb_water_pool', fx.x + 11.0 * cDir, fx.y, cDir, { atlasId: 'edo_tobirama', animKey: 'tb_water_pool', duration: 1.24, scale: 1.4 });
+        } else if (f === 2) {
+          w.triggerScreenShake('上下', 2);
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 7.0 * cDir, y: fx.y, followType: '不跟随', w: 15.0, h: 2.0,
+            label: '普攻', airRange: [0, 8.5], duration: 0.2, dmg: 200, power: 0, orbType: '普攻',
+            vsAir: { eff: '击飞', param: 15.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 17.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 17.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 0, kbDir: -1, kbSpd: 5.0, kbDrag: 10.0,
+            hitstop: 0.2, shakeType: '单次', shakeParam: 2, hitVfxType: '属性', hitVfxParam: 3,
+          });
+        } else if (f === 3) {
+          fx.moveHorizontal(3.0, -15.0);
+        } else if (f === 4) {
+          w.spawnDust('land', fx.x, fx.y, cDir);
+        }
+      },
+    });
+  },
+
+  _spawnS1Clone(ch, stageAnim, world) {
+    const dir = ch.facing;
+    const sprMap = { 一技能1段: 'tb_clone_s1_1', 一技能2段: 'tb_clone_s1_2', 一技能3段: 'tb_clone_s1_3' };
+    const tl = world.getVfxTimeline(`死二技能特效:${stageAnim}`) || {
+      duration: 0.9,
+      events: [{ t: 0.05, fn: 'B动画事件', int: 1 }, { t: 0.15, fn: 'B动画事件', int: 11 }, { t: 0.25, fn: 'B动画事件', int: 2 }, { t: 0.32, fn: 'B动画事件', int: 3 }, { t: 0.6, fn: 'B动画事件', int: 4 }],
+    };
+
+    const selfKit = this;
+    return world.spawnEffect({
+      owner: ch, x: clamp(ch.baseX + 1.0 * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX), y: ch.baseY,
+      facing: dir, animName: stageAnim, atlasId: 'extra', spriteAnimKey: sprMap[stageAnim] || 'tb_clone_s1_1',
+      unitySceneKey: `tb_skill:${stageAnim}`,
+      timeline: tl, state: { holdChain: false },
+      onEvent(fx, curAnim, f, w) {
+        const ks = ch.kitState;
+        const isHold = curAnim.includes('长按');
+        const stNum = curAnim.includes('1段') ? 1 : curAnim.includes('2段') ? 2 : 3;
+
+        if (f === 1) {
+          fx.clampBounds = !isHold;
+          if (!isHold) {
+            fx.clampOnce(0);
+            playTbSfx(w, stNum === 1 ? 's1_1' : stNum === 2 ? 's1_2' : 's1_3');
+            w.spawnPureVfx('fx_smoke_poof', fx.x + fx.facing, fx.y, fx.facing, { atlasId: 'shared', animKey: 'fx_smoke_poof', zOffset: 2.5, duration: 0.4 });
+          } else {
+            playTbSfx(w, stNum === 3 ? 's1_3_hold' : 's1_2');
+          }
+        } else if (f === 11) {
+          if (ks.markedEnemy && !ks.markedEnemy.isDead) {
+            fx.facing = ks.markedEnemy.facing;
+            fx.x = clamp(ks.markedEnemy.baseX - 3.0 * fx.facing, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+            fx.y = ks.markedEnemy.baseY;
+            w.spawnPureVfx('tb_raijin_flash', fx.x, fx.y, fx.facing, { atlasId: 'edo_tobirama', animKey: 'tb_raijin_flash', duration: 0.45, scale: 1.4 });
+          } else {
+            if (stNum === 1) fx.teleportX(6.0);
+            else fx.moveHorizontal(stNum === 2 ? 7.0 : 8.0, 75.0);
+            fx.clampOnce(0);
+          }
+        } else if (f === 2) {
+          if (isHold) {
+            if (fx.facing === 1 && fx.x > WORLD.MAP_X_MAX - 0.5) fx.facing = -1;
+            else if (fx.facing === -1 && fx.x < WORLD.MAP_X_MIN + 0.5) fx.facing = 1;
+            fx.moveHorizontal(8.0, 45.0);
+          } else {
+            if (stNum === 1) w.spawnPureVfx('tb_raijin_flash', fx.x, fx.y, fx.facing, { atlasId: 'edo_tobirama', animKey: 'tb_raijin_flash', duration: 0.4, scale: 1.3 });
+            fx.clampOnce(0);
+            fx.moveHorizontal(7.0, 45.0);
+          }
+        } else if (f === 3) {
+          fx.clampBounds = true;
+          fx.clampOnce(0);
+          const offX = stNum === 1 ? -3.0 : -4.0;
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + offX * fx.facing, y: fx.y, followType: '跟随底座',
+            w: 22.0, h: 2.0, label: '一技能', airRange: [0, stNum === 1 ? 5.0 : 5.5], duration: stNum === 1 ? 0.2 : 0.25,
+            dmg: 300, power: 1, orbType: '一技能',
+            vsAir: stNum === 3 ? { eff: '浮空', param: 3.0, anim: '空中受击1' } : { eff: '击飞', param: stNum === 1 ? 10.0 : isHold ? 8.0 : 11.0, anim: '空中受击1' },
+            vsStand: { eff: '僵直', param: stNum === 2 ? 1.6 : 1.4, anim: '地面受击2' },
+            vsGround: stNum === 1 ? { eff: '触地', param: 1.4, anim: '地面受击1' } : { eff: '击飞', param: isHold ? 12.0 : 13.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: stNum === 1 ? 5.0 : stNum === 2 ? 18.0 : 16.0, kbDrag: 6.0,
+            pullEff: stNum === 2 && !isHold ? '暂无' : '水平吸附',
+            pullX: (stNum === 1 ? 6.5 : stNum === 2 ? 7.0 : 5.0) * fx.facing,
+            pullTime: stNum === 2 ? 0.2 : 0.15, pullSpd: 30.0,
+            hitstop: isHold && stNum === 3 ? 0.2 : 0.15, shakeType: '单次', shakeParam: 2,
+            hitVfxType: '斩击', hitVfxParam: 3, hitFilter: '闪白',
+          });
+        } else if (f === 31) {
+          w.spawnDust('dash', fx.x + fx.facing, fx.y, fx.facing);
+        } else if (f === 4) {
+          if (stNum === 1 && fx.state.holdChain) {
+            const tl2 = w.getVfxTimeline('死二技能特效:一技能2段长按') || w.getVfxTimeline('死二技能特效:一技能2段');
+            fx.switchStage('一技能2段长按', 0, tl2, 'tb_clone_s1_2', 'tb_skill:一技能2段长按');
+          } else if (curAnim === '一技能2段长按') {
+            const tl3 = w.getVfxTimeline('死二技能特效:一技能3段长按') || w.getVfxTimeline('死二技能特效:一技能3段');
+            fx.switchStage('一技能3段长按', 0, tl3, 'tb_clone_s1_3', 'tb_skill:一技能3段长按');
+          } else if (stNum === 3) {
+            selfKit._spawnSwordWave(ch, fx.x - 6.0 * fx.facing, fx.y, fx.facing, w);
+          } else {
+            w.spawnPureVfx('fx_smoke_poof', fx.x, fx.y, fx.facing, { atlasId: 'shared', animKey: 'fx_smoke_poof', zOffset: 2.5, duration: 0.4 });
+          }
+        } else if (f === 5) {
+          w.spawnPureVfx('fx_smoke_poof', fx.x, fx.y, fx.facing, { atlasId: 'shared', animKey: 'fx_smoke_poof', zOffset: 2.5, duration: 0.4 });
+        }
+      },
+    });
+  },
+
+  _spawnSwordWave(ch, x, y, dir, world) {
+    const tl = world.getVfxTimeline('死二剑气特效:剑气特效') || {
+      duration: 1.55,
+      events: [{ t: 0.25, fn: 'B动画事件', int: 1 }, { t: 0.55, fn: 'B动画事件', int: 2 }, { t: 0.85, fn: 'B动画事件', int: 3 }],
+    };
+    world.spawnEffect({
+      owner: ch, x: clamp(x, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX), y, facing: dir, animName: '剑气特效',
+      atlasId: 'edo_tobirama', spriteAnimKey: 'tb_sword_wave', unitySceneKey: 'tb_sword:剑气特效', timeline: tl,
+      onEvent(fx, _a, f, w) {
+        if (f === 1) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '跟随底座', w: 20.0, h: 2.0,
+            label: '一技能', airRange: [0, 5.5], duration: 0.2, dmg: 80, power: 1, orbType: '一技能',
+            vsAir: { eff: '浮空', param: 2.5, anim: '空中受击1' },
+            vsStand: { eff: '僵直', param: 1.0, anim: '地面受击2' },
+            vsGround: { eff: '击飞', param: 4.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 10.0, kbDrag: 16.0,
+            pullEff: '水平吸附', pullX: 0, pullTime: 0.1, pullSpd: 15.0, shakeType: '单次', shakeParam: 1,
+          });
+        } else if (f === 2) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '跟随底座', w: 20.0, h: 2.0,
+            label: '一技能', airRange: [0, 5.5], duration: 0.2, dmg: 80, power: 1, orbType: '一技能',
+            vsAir: { eff: '击飞', param: 6.0, anim: '空中受击1' },
+            vsStand: { eff: '僵直', param: 1.3, anim: '地面受击2' },
+            vsGround: { eff: '击飞', param: 8.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 10.0, kbDrag: 16.0,
+            pullEff: '水平吸附', pullX: 0, pullTime: 0.1, pullSpd: 15.0, hitstop: 0.1, shakeType: '单次', shakeParam: 2,
+          });
+        } else if (f === 3) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '跟随底座', w: 15.0, h: 2.0,
+            label: '一技能', airRange: [0, 5.5], duration: 0.2, dmg: 100, power: 1, orbType: '一技能',
+            vsAir: { eff: '击飞', param: 11.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 13.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 13.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 10.0, kbDrag: 16.0,
+            pullEff: '水平吸附', pullX: 0, pullTime: 0.1, pullSpd: 15.0, hitstop: 0.15,
+            shakeType: '两次', shakeParam: 2, hitFilter: '闪白',
+          });
+        }
+      },
+    });
+  },
+
+  _spawnComboClone(ch, world) {
+    const dir = ch.facing;
+    const tl = world.getVfxTimeline('死二技能特效:组合技') || {
+      duration: 4.133,
+      events: [
+        { t: 0.05, fn: 'B动画事件', int: 1 }, { t: 0.15, fn: 'B动画事件', int: 2 },
+        { t: 0.35, fn: 'B动画事件', int: 22 }, { t: 0.45, fn: 'B动画事件', int: 23 },
+        { t: 0.65, fn: 'B动画事件', int: 3 }, { t: 1.0, fn: 'B动画事件', int: 41 },
+        { t: 1.15, fn: 'B动画事件', int: 42 }, { t: 1.25, fn: 'B动画事件', int: 43 },
+      ],
+    };
+    return world.spawnEffect({
+      owner: ch, x: clamp(ch.baseX + 1.0 * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX), y: ch.baseY,
+      facing: dir, animName: '组合技', atlasId: 'extra', spriteAnimKey: 'tb_clone_combo',
+      unitySceneKey: 'tb_skill:组合技',
+      timeline: tl, state: { grabHit: false, canSwap: false },
+      onGrabCallback(cb) {
+        if (cb === '二技能抓取命中检测') this.state.grabHit = true;
+      },
+      onEvent(fx, _a, f, w) {
+        const ks = ch.kitState;
+        if (f === 1) {
+          fx.state.grabHit = false;
+          fx.state.canSwap = false;
+        } else if (f === 2) {
+          fx.clampOnce(0);
+          const marked = ks.markedEnemy && !ks.markedEnemy.isDead;
+          if (marked) {
+            fx.facing = ks.markedEnemy.facing;
+            fx.x = clamp(ks.markedEnemy.baseX - 3.0 * fx.facing, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+            fx.y = ks.markedEnemy.baseY;
+            w.spawnPureVfx('tb_raijin_flash', fx.x, fx.y, fx.facing, { atlasId: 'edo_tobirama', animKey: 'tb_raijin_flash', duration: 0.45, scale: 1.4 });
+            fx.moveHorizontal(9.0, 70.0);
+          } else {
+            fx.moveHorizontal(14.0, 85.0);
+            w.spawnDust('dash', fx.x, fx.y, fx.facing);
+          }
+          w.spawnGrabBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 1.0 * fx.facing, y: fx.y, followType: '跟随底座', w: 8.0, h: 2.0,
+            label: '二技能', airRange: [0, 6.5], duration: 0.15, dmg: 100, power: 2, orbType: '二技能',
+            canGrabGround: true, grabTag: '死二二技能抓取', grabEff: '固定抓取', grabHeight: 0.5,
+            grabAnim: '抓取受击2', grabTime: 3.5, breakGrabTag: '死二二技能抓取', grabOffsetX: 2.5 * fx.facing,
+            kbEff: '水平击退', kbPower: 2, kbDir: 1, kbSpd: marked ? 30.0 : 35.0, kbDrag: 7.0,
+            grabCallback: '二技能抓取命中检测',
+          });
+        } else if (f === 22) {
+          fx.clampOnce(0);
+          w.spawnGrabBox({
+            owner: ch, ownerVfx: fx, x: fx.x - 3.0 * fx.facing, y: fx.y, followType: '跟随底座', w: 10.0, h: 2.0,
+            label: '二技能', airRange: [0, 6.5], duration: 0.1, dmg: 200, power: 2, orbType: '二技能',
+            canGrabGround: true, grabTag: '死二二技能抓取', grabEff: '固定抓取', grabHeight: 0.5,
+            grabAnim: '抓取受击2', grabTime: 3.5, breakGrabTag: '死二二技能抓取', grabOffsetX: 5.0 * fx.facing,
+            kbEff: '停止', kbPower: 2, kbDir: 1, kbSpd: 30.0, kbDrag: 7.0,
+            shakeType: '单次', shakeParam: 2, grabCallback: '二技能抓取命中检测',
+          });
+        } else if (f === 23) {
+          if (!fx.state.grabHit) {
+            fx.switchStage('组合技', 62);
+            fx.state.canSwap = true;
+          }
+        } else if (f === 3) {
+          fx.clampOnce(0);
+          playTbSfx(w, 's2hit');
+          w.spawnGrabBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 2.0 * fx.facing, y: fx.y, followType: '跟随底座', w: 8.0, h: 2.5,
+            label: '二技能', airRange: [0, 6.0], duration: 0.15, dmg: 50, power: 2, orbType: '二技能',
+            canGrabGround: false, grabTag: '死二二技能抓取', grabEff: '固定抓取', grabHeight: 0.0,
+            grabAnim: '地面受击2', grabTime: 3.5, breakGrabTag: '死二二技能抓取', grabOffsetX: 3.5 * fx.facing,
+            kbEff: '停止', shakeType: '单次', shakeParam: 1,
+          });
+          w.spawnPureVfx('tb_ground_water', clamp(fx.x + 5.5 * fx.facing, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX), fx.y, fx.facing, {
+            atlasId: 'extra', animKey: 'tb_ground_water', unitySceneKey: 'tb_skill:二技能地面水', duration: 2.0, scale: 1.0,
+          });
+        } else if (f === 32) {
+          fx.moveHorizontal(2.0, 30.0);
+        } else if (f === 41) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 2.0 * fx.facing, y: fx.y, followType: '跟随底座', w: 8.0, h: 2.0,
+            label: '二技能', airRange: [0, 5.0], duration: 0.15, dmg: 100, power: 1, orbType: '二技能',
+            vsAir: { eff: '浮空', param: 2.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 10.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 10.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 2, kbDir: 1, kbSpd: 5.0, kbDrag: 16.0,
+            shakeType: '单次', shakeParam: 2, hitVfxType: '属性', hitVfxParam: 3,
+          });
+        } else if (f === 42) {
+          fx.state.canSwap = true;
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 2.0 * fx.facing, y: fx.y, followType: '跟随底座', w: 9.0, h: 2.0,
+            label: '二技能', airRange: [0, 7.0], duration: 0.15, dmg: 150, power: 1, orbType: '二技能',
+            vsAir: { eff: '击飞', param: 13.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 16.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 16.0, anim: '空中受击1' },
+            vsGrab: { eff: '击飞', param: 16.0, anim: '空中受击1' },
+            breakGrabTag: '死二二技能抓取',
+            kbEff: '水平击退', kbPower: 2, kbDir: 1, kbSpd: 10.0, kbDrag: 16.0,
+            hitstop: 0.25, shakeType: '定格', shakeParam: 1, hitVfxType: '属性', hitVfxParam: 3,
+          });
+        } else if (f === 43) {
+          ch.s2Stage2Timer = 2.5;
+        } else if (f === 44) {
+          ch.s2Stage2Timer = 2.0;
+        }
+      },
+    });
+  },
+
+  _spawnUltEffect(ch, world) {
+    const dir = ch.facing;
+    const tl = world.getVfxTimeline('死二奥义特效:奥义特效') || {
+      duration: 6.2,
+      events: [
+        { t: 0.4, fn: 'B动画事件', int: 11 }, { t: 0.8, fn: 'B动画事件', int: 12 }, { t: 1.2, fn: 'B动画事件', int: 2 },
+        { t: 1.6, fn: 'B动画事件', int: 31 }, { t: 2.2, fn: 'B动画事件', int: 41 }, { t: 2.6, fn: 'B动画事件', int: 43 },
+        { t: 2.9, fn: 'B动画事件', int: 43 }, { t: 3.2, fn: 'B动画事件', int: 43 }, { t: 3.5, fn: 'B动画事件', int: 5 },
+        { t: 4.1, fn: 'B动画事件', int: 61 }, { t: 4.5, fn: 'B动画事件', int: 61 }, { t: 5.0, fn: 'B动画事件', int: 62 },
+        { t: 5.5, fn: 'B动画事件', int: 7 },
+      ],
+    };
+    world.spawnEffect({
+      owner: ch, x: ch.baseX, y: ch.baseY, facing: dir, animName: '奥义特效',
+      atlasId: 'procedural', unitySceneKey: 'tb_ult:奥义特效', proceduralType: 'tb_ult_bombs', timeline: tl,
+      onEvent(fx, _a, f, w) {
+        if (f === 11) {
+          w.triggerScreenShake('上下', 2);
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 1.5 * dir, y: fx.y, followType: '不跟随', w: 40.0, h: 6.0,
+            label: '奥义', airRange: [0, 8.0], duration: 0.15, dmg: 150, power: 2, orbType: '奥义',
+            vsAir: { eff: '击飞', param: 10.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 12.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 12.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 2, kbDir: 1, kbSpd: 20.0, kbDrag: 5.0,
+            pullEff: '水平吸附', pullX: 11.5 * dir, pullTime: 0.2, pullSpd: 35.0, shakeType: '单次', shakeParam: 1,
+          });
+        } else if (f === 12 || f === 2) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 6.5 * dir, y: fx.y, followType: '不跟随', w: 38.0, h: 6.0,
+            label: '奥义', airRange: [0, 8.0], duration: 0.15, dmg: 100, power: 2, orbType: '奥义',
+            vsAir: f === 12 ? { eff: '浮空', param: 3.0, anim: '空中受击1' } : { eff: '僵直', param: 3.0, anim: '下落' },
+            vsStand: f === 12 ? { eff: '击飞', param: 12.0, anim: '空中受击1' } : { eff: '僵直', param: 3.0, anim: '下落' },
+            vsGround: f === 12 ? { eff: '击飞', param: 12.0, anim: '空中受击1' } : { eff: '僵直', param: 3.0, anim: '下落' },
+            pullEff: '中心吸附', pullX: 6.0 * dir, pullTime: 0.2, pullSpd: 20.0, shakeType: '单次', shakeParam: 1,
+          });
+        } else if (f === 31) {
+          w.spawnGrabBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 12.0 * dir, y: fx.y, followType: '不跟随', w: 35.0, h: 5.0,
+            label: '奥义', airRange: [0, 12.0], duration: 0.15, dmg: 150, power: 2, orbType: '奥义',
+            canGrabGround: true, grabTag: '死二奥义抓取', grabEff: '固定抓取', grabHeight: 8.0,
+            grabAnim: '下落', grabTime: 4.0, breakGrabTag: '死二奥义抓取', grabOffsetX: 2.0 * dir,
+            kbEff: '停止', shakeType: '两次', shakeParam: 2, hitVfxType: '打击', hitVfxParam: 3,
+          });
+        } else if (f === 41) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 14.0 * dir, y: fx.y, followType: '不跟随', w: 33.0, h: 6.0,
+            label: '奥义', airRange: [0, 12.0], duration: 0.15, dmg: 150, power: 1, orbType: '奥义',
+            vsAir: { eff: '浮空', param: 8.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 12.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 12.0, anim: '空中受击1' },
+            vsGrab: { eff: '击飞', param: 6.0, anim: '空中受击1' },
+            breakGrabTag: '死二奥义抓取', hitstop: 0.2, shakeType: '单次', shakeParam: 2,
+          });
+        } else if (f === 42) {
+          w.triggerTimeStop(ch, 1.2);
+        } else if (f === 43) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 14.0 * dir, y: fx.y, followType: '不跟随', w: 33.0, h: 6.0,
+            label: '奥义', airRange: [0, 12.0], duration: 0.15, dmg: 80, power: 1, orbType: '奥义',
+            vsAir: { eff: '浮空', param: 8.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 12.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 12.0, anim: '空中受击1' },
+            hitstop: 0.1, shakeType: '单次', shakeParam: 1,
+          });
+        } else if (f === 5) {
+          w.triggerRadialBlur(4.0, 1.5);
+          w.spawnGrabBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 14.0 * dir, y: fx.y, followType: '不跟随', w: 33.0, h: 5.0,
+            label: '奥义', airRange: [0, 12.0], duration: 0.2, dmg: 150, power: 2, orbType: '奥义',
+            canGrabGround: true, grabTag: '死二奥义抓取', grabEff: '固定抓取', grabHeight: 2.0,
+            grabAnim: '空中受击1', grabTime: 1.0, breakGrabTag: '死二奥义抓取', grabOffsetX: 0,
+            kbEff: '停止', shakeType: '单次', shakeParam: 2,
+          });
+        } else if (f === 61) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 14.0 * dir, y: fx.y, followType: '不跟随', w: 35.0, h: 6.0,
+            label: '奥义', airRange: [0, 12.0], duration: 0.15, dmg: 120, power: 1, orbType: '奥义',
+            vsAir: { eff: '击飞', param: 3.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+            hitstop: 0.1, shakeType: '单次', shakeParam: 1,
+          });
+        } else if (f === 62) {
+          w.triggerScreenFlash('#ffffff', 0.65, 0.35);
+          w.triggerScreenShake('两次', 2);
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 14.0 * dir, y: fx.y, followType: '不跟随', w: 36.0, h: 6.0,
+            label: '奥义', airRange: [0, 12.0], duration: 0.2, dmg: 180, power: 1, orbType: '奥义',
+            vsAir: { eff: '击飞', param: 12.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 15.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 15.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 10.0, kbDrag: 15.0,
+            hitstop: 0.2, shakeType: '单次', shakeParam: 2,
+          });
+        } else if (f === 7) {
+          ch.animFrozen = false;
+          ch.enterAttackStage('奥义', '奥义', 40, false, w);
+          w.restoreCamera();
+        }
+      },
+    });
+  },
+
+  // Exact 死二_困难人机自定义
+  hardAiDecide(ch, aiState, dx, dy, target) {
+    const ks = ch.kitState;
+    const s1Ready = ch.cd.s1 <= 0 || ch.s1Stage2Timer > 0 || ch.s1Stage3Timer > 0;
+    if (aiState === '攻击') {
+      if (s1Ready && dx <= 8 && dy <= 1.5 && target.cd.sub > 12) return 'skill1';
+      if (ch.cd.s2 <= 0 && dx <= 8 && dy <= 1.5 && target.cd.sub > 9) return 'skill2';
+    } else if (aiState === '追击') {
+      if (s1Ready && ch.attackState !== '一技能1段' && dx <= 18 && dy <= 1.5) return 'skill1';
+      if (s1Ready && target === ks.markedEnemy && !target.isInvuln) return 'skill1';
+      if (ch.cd.s2 <= 0 && target === ks.markedEnemy && ['一技能1段', '一技能2段', '一技能3段'].includes(ch.attackState) && !target.isInvuln) return 'skill2';
+      if (ch.cd.s2 <= 0 && dx <= 17 && dy <= 1.5) return 'skill2';
+      if (ch.attackState === '普攻1段' && ks.markedEnemy && dx <= 15 && dy <= 1.5 && !target.isInvuln) return 'attack';
+      if (ch.attackState === '普攻2段' && ks.markedEnemy && dx <= 20 && dy <= 4.0 && !target.isInvuln) return 'attack';
+    } else if (aiState === '走位') {
+      if (s1Ready && dx <= 4 && dy <= 1.5 && target.attackState !== '无' && target.attackState !== '替身') return 'skill1';
+      if (ch.attackState === '一技能1段' && ks.markTimer > 0 && ch.cancel.combo) return 'skill1';
+      if (['一技能1段', '一技能2段', '一技能3段'].includes(ch.attackState) && dx <= 5 && dy <= 1.5) return 'attack';
+      if (ch.cd.s2 <= 0 && dx <= 4 && dy <= 1.5) return 'skill2';
+    }
+    return null;
+  },
+};
+
+
+  /* ===== src/engine/characters/taka_sasuke.js ===== */
+/* src/engine/characters/taka_sasuke.js */
+
+/**
+ * 《HTML火影1.0》宇智波佐助 [鹰小队 · 鹰佐]
+ * Core battle logic module
+ *
+ * Signature mechanics faithfully reproduced:
+ * - 1A..5A (5A spawns `第5A火球特效` 200 dmg launch 15!)
+ * - S1 (`一技能` 千鸟锐枪, CD 12s): 2 close hits (150x2) + detached beam `一技能脱手特效` (400 + 500 = 900 dmg!)
+ * - S1-Slide-A & S2-2-Slide-A (`一/二技能滑普攻`): Invincible backflip aerial fireball (`一/二技能滑普攻吐火` 150 + 250)!
+ * - S2 3-Stage Chain (CD 10s, 4.0s yellow bar per stage, dynamic icon swap `[1]->[2]->[3]->[1]`):
+ *   - Stage 1 (`二技能1段`): Speed-override + 0.55s invuln + teleport dash-slash (300 dmg)!
+ *   - Stage 2 (`二技能2段`): Ground blade stab (420 dmg launch 16) + records `雷球追踪位置`!
+ *   - Stage 3 (`二技能3段`): 4-dir vanish teleport (press S2 again during window for 2nd 4-dir invuln teleport!) + Homing Lightning Ball (`二技能三段雷球`, homes to `雷球追踪位置` at 40u/s and detonates for 400 dmg launch 17, or early-detonates on enemy touch!)
+ * - Combo (S1->S2 or S2-1/2/3->S1 -> `组合技`): 0.7s invuln dash grab (350 dmg) -> on hit, jumps to grab-confirm lift (2 -> 3 -> 4 -> 5.8 -> 8.0 height!) + 4x 280 lightning bursts + 240 slam finisher!
+ * - Ult (`奥义` 天照): 26x4.5 full-screen grab (200 dmg) + 22-hit Amaterasu detached black flames (`150 + 19x90 + 130 + 150`)!
+ */
+
+const TS_AUDIO = {
+  a1: ['assets/audio/ts_1a.mp3', 'assets/audio/ts_1a_2.mp3'],
+  a2: ['assets/audio/ts_2a.mp3', 'assets/audio/ts_2a_2.mp3'],
+  a3: ['assets/audio/ts_3a.mp3', 'assets/audio/ts_3a_2.mp3', 'assets/audio/ts_3a_3.mp3'],
+  a4: ['assets/audio/ts_4a.mp3', 'assets/audio/ts_4a_2.mp3', 'assets/audio/ts_4a_3.mp3'],
+  a5: ['assets/audio/ts_5a.mp3'],
+  sheathe: ['assets/audio/ts_sheathe.mp3'],
+  slideFire: ['assets/audio/ts_slide_fire_1.mp3', 'assets/audio/ts_slide_fire_2.mp3'],
+  s1: ['assets/audio/ts_s1.mp3'],
+  chidoriSpear: ['assets/audio/ts_chidori_spear.mp3'],
+  s2_1: ['assets/audio/ts_s2_1.mp3'],
+  s2_2: ['assets/audio/ts_s2_2.mp3', 'assets/audio/ts_s2_2_2.mp3'],
+  s2_3_1: ['assets/audio/ts_s2_3.mp3'],
+  s2_3_2: ['assets/audio/ts_s2_3_2.mp3'],
+  s2_elec: ['assets/audio/ts_s2_hit.mp3', 'assets/audio/ts_s2_hit_2.mp3'],
+  combo: ['assets/audio/ts_combo.mp3', 'assets/audio/ts_combo_2.mp3'],
+  ult1: ['assets/audio/ts_ult_1_1.mp3', 'assets/audio/ts_ult_1_2.mp3'],
+  ult2: ['assets/audio/ts_ult_2_1.mp3', 'assets/audio/ts_ult_2_2.mp3'],
+  ult3: ['assets/audio/ts_ult_3_1.mp3', 'assets/audio/ts_ult_3_2.mp3'],
+};
+
+function playTsSfx(world, key, channel = 'voice') {
+  const list = TS_AUDIO[key];
+  if (list && list.length) world.playSfx(world.rng.pick(list), channel);
+}
+
+const TakaSasukeKit = {
+  id: 'taka_sasuke',
+
+  init(ch) {
+    ch.kitState = {
+      comboGrabHit: false,      // 组合技抓取是否命中
+      s2IconChanged: false,     // 二技能2段图标是否改变
+      s2Stage3CanHold: false,   // 二技能3段长按可接
+      ballTargetX: ch.baseX,    // 雷球追踪位置.x
+      ballTargetY: ch.baseY,    // 雷球追踪位置.y
+      a4_2Timer: 0.0,           // 进阶 普攻4段2可接计时
+      a4_3Timer: 0.0,           // 进阶 普攻4段3可接计时
+    };
+  },
+
+  update(ch, dt) {
+    const ks = ch.kitState;
+
+    // 1. Speed-override safety release
+    if (ch.isSpeedOverride && ch.attackState !== '二技能1段' && ch.attackState !== '组合技') {
+      ch.stopSpeedOverride();
+    }
+
+    // 2. Skill 2 yellow bar (4.0s window for stages 2 and 3)
+    if (ch.s2Stage3Timer > 0) {
+      ch.yellowBars.s2 = clamp(ch.s2Stage3Timer / 4.0, 0, 1);
+      ch.yellowSecs.s2 = ch.s2Stage3Timer;
+    } else if (ch.s2Stage2Timer > 0) {
+      ch.yellowBars.s2 = clamp(ch.s2Stage2Timer / 4.0, 0, 1);
+      ch.yellowSecs.s2 = ch.s2Stage2Timer;
+    } else {
+      ch.yellowBars.s2 = 0;
+      ch.yellowSecs.s2 = 0;
+    }
+
+    // 3. Skill 2 icon auto-reset
+    if (ks.s2IconChanged && ch.s2Stage2Timer <= 0 && ch.s2Stage3Timer <= 0) {
+      ch.uiIcons.s2 = 'assets/ui/icon_ts_s2_1.webp';
+      ks.s2IconChanged = false;
+    }
+
+    // 4. 进阶 4A chain energy bar
+    if (ks.a4_2Timer > 0) {
+      ks.a4_2Timer -= dt;
+      ch.energy = clamp((ks.a4_2Timer * 100.0) / 6.0, 0, 100);
+      if (ks.a4_2Timer <= 0) {
+        ks.a4_2Timer = 0;
+        ch.energy = 0;
+      }
+    } else if (ks.a4_3Timer > 0) {
+      ks.a4_3Timer -= dt;
+      ch.energy = clamp((ks.a4_3Timer * 100.0) / 6.0, 0, 100);
+      if (ks.a4_3Timer <= 0) {
+        ks.a4_3Timer = 0;
+        ch.energy = 0;
+      }
+    } else if (ch.energy > 0) {
+      ch.energy = 0;
+    }
+  },
+
+  updateArmor(ch) {
+    if (ch.armorLevel < 3 && ch.currentAnim === '奥义') ch.armorLevel = 3;
+    if (
+      ch.armorLevel !== 1 &&
+      !ch.isSuperArmor &&
+      ['一技能', '二技能1段', '二技能2段', '二技能3段', '二技能3段长按', '组合技', '一技能滑普攻', '二技能滑普攻'].includes(ch.currentAnim)
+    ) {
+      ch.armorLevel = 1;
+    }
+    if (
+      ch.armorLevel >= 1 &&
+      !ch.isSuperArmor &&
+      ['普攻1段', '普攻2段', '普攻3段', '普攻4段', '普攻5段'].includes(ch.currentAnim)
+    ) {
+      ch.armorLevel = 0;
+    }
+  },
+
+  // ==================== INPUT HANDLERS ====================
+  useAttack(ch, world, ctx = {}) {
+    const ks = ch.kitState;
+    if (ch.attackState === '普攻4段' && ch.cancel.attack) {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('普攻5段', '普攻5段', 0, true, world);
+      return true;
+    }
+    if (ch.attackState === '普攻3段' && ch.cancel.attack) {
+      ch.cancel.attack = false;
+      ch.flipSelf();
+      ch.enterAttackStage('普攻4段', '普攻4段', 0, true, world);
+      return true;
+    }
+    if (ch.attackState === '普攻2段' && ch.cancel.attack) {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('普攻3段', '普攻3段', 0, true, world);
+      return true;
+    }
+    if (ch.attackState === '普攻1段' && ch.cancel.attack) {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('普攻2段', '普攻2段', 0, true, world);
+      return true;
+    }
+    if (ch.attackState === '无') {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('普攻1段', '普攻1段', 0, true, world);
+      return true;
+    }
+    // S1-Slide-A & S2-2-Slide-A (supports both exact cancel window & sequential anti-ghosting slide!)
+    if (ch.attackState === '一技能' && (ch.cancel.attack || (ch.animTime >= 0.16 && ctx.slidePair === 'skill1->attack'))) {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('一技能滑普攻', '一技能滑普攻', 0, true, world);
+      return true;
+    }
+    if (ch.attackState === '二技能2段' && (ch.cancel.attack || (ch.animTime >= 0.14 && ctx.slidePair === 'skill2->attack'))) {
+      ch.cancel.attack = false;
+      ch.enterAttackStage('二技能滑普攻', '二技能滑普攻', 0, true, world);
+      return true;
+    }
+    return false;
+  },
+
+  useComboShortcut(ch, world) {
+    // Dedicated anti-ghosting Combo Shortcut (`H`): instantly casts 鹰佐 S1+S2 Combo!
+    const s2Avail = ch.cd.s2 <= 0 || ch.s2Stage2Timer > 0 || ch.s2Stage3Timer > 0;
+    const canStart = ch.attackState === '无' || ch.cancel.s1 || ch.cancel.s2 || ch.cancel.combo || ['一技能', '二技能1段', '二技能2段', '二技能3段'].includes(ch.attackState);
+    if (!canStart || ch.cd.s1 > 0 || !s2Avail) return false;
+    ch.land();
+    const cd = ch.s2Stage3Timer > 0 ? 12.0 : ch.s2Stage2Timer > 0 ? 11.0 : 10.0;
+    ch.setCooldown('一技能', cd);
+    ch.setCooldown('二技能', cd);
+    ch.s2Stage2Timer = 0;
+    ch.s2Stage3Timer = 0;
+    ch.uiIcons.s2 = 'assets/ui/icon_ts_s2_1.webp';
+    ch.enterAttackStage('组合技', '组合技', 0, true, world);
+    return true;
+  },
+
+  useSkill1(ch, world, ctx = {}) {
+    const isFresh = ctx.isFresh !== false;
+    const allowCombo = ch.cancel.combo || (ch.animTime <= 0.36 && (isFresh || ctx.slidePair === 'skill2->skill1'));
+    // 1. Combo from S2 Stage 1/2/3 checked FIRST so S2->S1 never drops!
+    if (ch.attackState === '二技能1段' && allowCombo && ch.cd.s1 <= 0) {
+      ch.setCooldown('一技能', 10.0);
+      ch.setCooldown('二技能', 10.0);
+      ch.s2Stage2Timer = 0;
+      ch.s2Stage3Timer = 0;
+      ch.enterAttackStage('组合技', '组合技', 0, true, world);
+      return true;
+    }
+    if (ch.attackState === '二技能2段' && allowCombo && ch.cd.s1 <= 0) {
+      ch.setCooldown('一技能', 11.0);
+      ch.setCooldown('二技能', 11.0);
+      ch.s2Stage3Timer = 0;
+      ch.uiIcons.s2 = 'assets/ui/icon_ts_s2_1.webp';
+      ch.enterAttackStage('组合技', '组合技', 0, true, world);
+      return true;
+    }
+    if (ch.attackState === '二技能3段' && allowCombo && ch.cd.s1 <= 0) {
+      ch.land();
+      ch.setCooldown('一技能', 12.0);
+      ch.setCooldown('二技能', 12.0);
+      ch.uiIcons.s2 = 'assets/ui/icon_ts_s2_1.webp';
+      ch.enterAttackStage('组合技', '组合技', 0, true, world);
+      return true;
+    }
+    // 2. Normal S1
+    if ((ch.attackState === '无' || ch.cancel.s1) && ch.cd.s1 <= 0) {
+      ch.enterAttackStage('一技能', '一技能', 0, true, world);
+      ch.setCooldown('一技能', 12.0);
+      return true;
+    }
+    return false;
+  },
+
+  useSkill2(ch, world, ctx = {}) {
+    const ks = ch.kitState;
+    const isFresh = ctx.isFresh !== false;
+    const allowCombo = ch.cancel.combo || (ch.animTime <= 0.36 && (isFresh || ctx.slidePair === 'skill1->skill2'));
+    // 1. Combo from S1 (S1 -> S2)
+    if (ch.attackState === '一技能' && allowCombo && (ch.cd.s2 <= 0 || ch.s2Stage2Timer > 0 || ch.s2Stage3Timer > 0)) {
+      const cd = ch.s2Stage3Timer > 0 || ch.s2Stage2Timer > 0 ? 12.0 : 10.0;
+      ch.setCooldown('一技能', cd);
+      ch.setCooldown('二技能', cd);
+      ch.s2Stage2Timer = 0;
+      ch.s2Stage3Timer = 0;
+      ch.uiIcons.s2 = 'assets/ui/icon_ts_s2_1.webp';
+      ch.enterAttackStage('组合技', '组合技', 0, true, world);
+      return true;
+    }
+    // 2. S2 Stage 3 Hold / 2nd Teleport (works via BOTH hold and tap!)
+    if (ch.attackState === '二技能3段' && ks.s2Stage3CanHold) {
+      ks.s2Stage3CanHold = false;
+      ch.enterAttackStage('二技能3段', '二技能3段', 18, true, world);
+      ch.setVanish(0.3);
+      ch.uiIcons.s2 = 'assets/ui/icon_ts_s2_1.webp';
+      return true;
+    }
+    // 3. Normal S2 Stage 1
+    if ((ch.attackState === '无' || ch.cancel.s2) && ch.cd.s2 <= 0 && ch.s2Stage2Timer <= 0 && ch.s2Stage3Timer <= 0) {
+      ch.enterAttackStage('二技能1段', '二技能1段', 0, true, world);
+      ch.setCooldown('二技能', 10.0);
+      ch.s2Stage2Timer = 4.0;
+      ch.uiIcons.s2 = 'assets/ui/icon_ts_s2_2.webp';
+      ks.s2IconChanged = true;
+      return true;
+    }
+    // 4. Normal S2 Stage 2 (requires fresh tap so holding I from Stage 1 never wastes Stage 2!)
+    if (isFresh && (ch.attackState === '无' || ch.cancel.s2) && ch.s2Stage2Timer > 0 && ch.s2Stage3Timer <= 0) {
+      ch.setCooldown('二技能', 10.0);
+      ch.s2Stage2Timer = 0;
+      ch.s2Stage3Timer = 4.0;
+      ch.enterAttackStage('二技能2段', '二技能2段', 0, true, world);
+      ch.uiIcons.s2 = 'assets/ui/icon_ts_s2_3.webp';
+      return true;
+    }
+    // 5. Normal S2 Stage 3 (requires fresh tap)
+    if (isFresh && (ch.attackState === '无' || ch.cancel.s2) && ch.s2Stage3Timer > 0) {
+      ch.setCooldown('二技能', 10.0);
+      ch.s2Stage3Timer = 0;
+      ch.enterAttackStage('二技能3段', '二技能3段', 0, true, world);
+      ch.uiIcons.s2 = 'assets/ui/icon_ts_s2_1.webp';
+      return true;
+    }
+    return false;
+  },
+
+  onGrabCallback(ch, cbName) {
+    if (cbName === '组合技抓取命中检测') {
+      ch.kitState.comboGrabHit = true;
+    }
+  },
+
+  // ==================== EXACT A动画事件 ====================
+  onAnimEvent(ch, anim, f, world) {
+    const dir = ch.facing;
+    const ks = ch.kitState;
+
+    if (anim === '普攻1段') {
+      if (f === 1) {
+        playTsSfx(world, 'a1');
+        ch.cancel.s1 = ch.cancel.s2 = ch.cancel.item = ch.cancel.ult = true;
+      } else if (f === 2) {
+        ch.dashHorizontal(0.6, 20.0, 30.0);
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 1.6 * dir, y: ch.baseY, followType: '跟随底座', w: 6.9, h: 1.5,
+          label: '普攻1段', airRange: [0, 4.8], duration: 0.15, dmg: 100, power: 0, orbType: '普攻',
+          vsAir: { eff: '击飞', param: 4.0, anim: '空中受击1' },
+          vsStand: { eff: '僵直', param: 0.5, anim: '地面受击1' },
+          kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 16.0, kbDrag: 10.0,
+          shakeType: '单次', shakeParam: 1, hitVfxType: '斩击', hitVfxParam: 3,
+        });
+      }
+    } else if (anim === '普攻2段') {
+      if (f === 1) {
+        playTsSfx(world, 'a2');
+        ch.cancel.s1 = ch.cancel.s2 = ch.cancel.item = ch.cancel.ult = true;
+      } else if (f === 2) {
+        ch.dashHorizontal(1.0, 18.0, 15.0);
+        world.spawnPureVfx('ts_2a_kick', ch.baseX + 1.2 * dir, ch.baseY, dir, {
+          unitySceneKey: 'ts_skill:2a踢腿特效',
+          duration: 0.45,
+          scale: 1.0,
+        });
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 1.5 * dir, y: ch.baseY, followType: '跟随底座', w: 6.3, h: 1.5,
+          label: '普攻2段', airRange: [0, 4.2], duration: 0.15, dmg: 130, power: 0, orbType: '普攻',
+          vsAir: { eff: '击飞', param: 4.5, anim: '空中受击1' },
+          vsStand: { eff: '僵直', param: 0.6, anim: '地面受击1' },
+          kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 20.0, kbDrag: 7.0,
+          hitstop: 0.03, shakeType: '单次', shakeParam: 1, hitVfxType: '打击', hitVfxParam: 7,
+        });
+      }
+    } else if (anim === '普攻3段') {
+      if (f === 1) {
+        ch.dashHorizontal(6.5, 50.0, 28.0);
+      } else if (f === 2) {
+        playTsSfx(world, 'a3');
+      } else if (f === 3) {
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX - 1.3 * dir, y: ch.baseY, followType: '跟随底座', w: 14.5, h: 1.5,
+          label: '普攻3段', airRange: [0, 5.0], duration: 0.2, dmg: 160, power: 0, orbType: '普攻',
+          vsAir: { eff: '击飞', param: 7.3, anim: '空中受击1' },
+          vsStand: { eff: '僵直', param: 0.7, anim: '地面受击1' },
+          kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 20.0, kbDrag: 7.0,
+          hitstop: 0.1, selfHitstop: 0.05, shakeType: '单次', shakeParam: 2,
+          hitVfxType: '斩击', hitVfxParam: 3, hitFilter: '闪白',
+        });
+      }
+    } else if (anim === '普攻4段') {
+      if (f === 1) playTsSfx(world, 'a4');
+      else if (f === 3) playTsSfx(world, 'sheathe', 'sfx');
+      else if (f === 2) {
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 2.0 * dir, y: ch.baseY, followType: '跟随底座', w: 10.5, h: 1.5,
+          label: '普攻4段', airRange: [0, 7.5], duration: 0.2, dmg: 170, power: 0, orbType: '普攻',
+          vsAir: { eff: '击飞', param: 13.0, anim: '空中受击1' },
+          vsStand: { eff: '击飞', param: 14.0, anim: '空中受击1' },
+          vsGround: { eff: '击飞', param: 14.0, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 22.0, kbDrag: 12.0,
+          hitstop: 0.15, selfHitstop: 0.05, shakeType: '单次', shakeParam: 2,
+          hitVfxType: '斩击', hitVfxParam: 3, hitFilter: '闪白',
+        });
+      }
+    } else if (anim === '普攻5段') {
+      if (f === 1) playTsSfx(world, 'a5');
+      else if (f === 2) this._spawn5aFireball(ch, world);
+      else if (f === 3) playTsSfx(world, 'sheathe', 'sfx');
+    } else if (anim === '一技能滑普攻' || anim === '二技能滑普攻') {
+      const orbType = anim === '一技能滑普攻' ? '一技能' : '二技能';
+      if (f === 1) {
+        ch.setInvuln(0.2);
+        ch.jump(5.5, 25.0, 10.0);
+        ch.dashHorizontal(1.0, -12.0, 6.0);
+      } else if (f === 2) {
+        ch.jump(8.0, -25.0, 10.0);
+      } else if (f === 3) {
+        playTsSfx(world, 'slideFire');
+      } else if (f === 4) {
+        ch.hover(5.5);
+        this._spawnSlideFire(ch, orbType, world);
+        ch.jump(2.5, 15.0, 5.0);
+        ch.dashHorizontal(2.5, -15.0, 16.0);
+      }
+    } else if (anim === '一技能') {
+      if (f === 1) {
+        ch.cancel.combo = false;
+        playTsSfx(world, 's1');
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 1.2 * dir, y: ch.baseY, followType: '跟随底座', w: 8.0, h: 2.0,
+          label: '一技能', airRange: [0, 16.0], duration: 0.2, dmg: 150, power: 1, orbType: '一技能',
+          vsAir: { eff: '击飞', param: 4.0, anim: '空中受击1' },
+          vsStand: { eff: '僵直', param: 0.7, anim: '地面受击1' },
+          vsGround: { eff: '击飞', param: 7.0, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 15.0, kbDrag: 5.0,
+          pullEff: '水平吸附', pullX: 4.0 * dir, pullTime: 0.1, pullSpd: 30.0,
+          shakeType: '单次', shakeParam: 1, hitVfxType: '属性', hitVfxParam: 2, hitFilter: '闪蓝',
+        });
+      } else if (f === 2) {
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 1.2 * dir, y: ch.baseY, followType: '跟随底座', w: 8.0, h: 2.0,
+          label: '一技能', airRange: [0, 16.0], duration: 0.2, dmg: 150, power: 1, orbType: '一技能',
+          vsAir: { eff: '浮空', param: 5.0, anim: '空中受击1' },
+          vsStand: { eff: '僵直', param: 0.7, anim: '地面受击1' },
+          vsGround: { eff: '击飞', param: 7.0, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 15.0, kbDrag: 5.0,
+          pullEff: '水平吸附', pullX: 6.0 * dir, pullTime: 0.1, pullSpd: 40.0,
+          shakeType: '单次', shakeParam: 1, hitVfxType: '属性', hitVfxParam: 2, hitFilter: '闪蓝',
+        });
+      } else if (f === 3) {
+        playTsSfx(world, 'chidoriSpear', 'sfx');
+        this._spawnS1Beam(ch, world);
+      } else if (f === 4) {
+        world.spawnPureVfx('ts_s1_crater', clamp(ch.baseX + 18.0 * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX), ch.baseY, dir, {
+          unitySceneKey: 'ts_skill:千鸟锐枪坑',
+          duration: 1.56,
+          scale: 1.0,
+        });
+      } else if (f === 6) {
+        ch.cancel.combo = true;
+      }
+    } else if (anim === '二技能1段') {
+      if (f === 1) ch.startSpeedOverride(ch.moveSpeed * 1.1);
+      else if (f === 6) {
+        ch.cancel.combo = true;
+        ch.setInvuln(0.55);
+      } else if (f === 5) playTsSfx(world, 's2_1');
+      else if (f === 7) {
+        ch.cancel.combo = false;
+        ch.flipFromInput();
+      } else if (f === 2) ch.stopSpeedOverride();
+      else if (f === 4) {
+        ch.teleportX(5.0);
+        ch.dashHorizontal(6.0, 40.0, 20.0);
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX - 3.5 * ch.facing, y: ch.baseY, followType: '跟随底座', w: 16.0, h: 2.3,
+          label: '二技能1段', airRange: [0, 5.5], duration: 0.25, dmg: 300, power: 1, orbType: '二技能',
+          vsAir: { eff: '击飞', param: 12.0, anim: '空中受击1' },
+          vsStand: { eff: '僵直', param: 1.6, anim: '地面受击1' },
+          kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 25.0, kbDrag: 8.0,
+          pullEff: '水平吸附', pullX: 7.0 * ch.facing, pullTime: 0.1, pullSpd: 32.0,
+          hitstop: 0.2, shakeType: '单次', shakeParam: 2, hitVfxType: '属性', hitVfxParam: 2, hitFilter: '闪蓝',
+        });
+      }
+    } else if (anim === '二技能2段') {
+      if (f === 1) {
+        ch.cancel.combo = true;
+        ch.dashHorizontal(1.0, 20.0, 25.0);
+        playTsSfx(world, 's2_2');
+      } else if (f === 2) {
+        world.triggerScreenShake('上下', 1);
+        const bx = clamp(ch.baseX + 2.3 * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+        ks.ballTargetX = bx;
+        ks.ballTargetY = ch.baseY;
+        world.spawnPureVfx('ts_blade_stab', bx, ch.baseY, dir, {
+          atlasId: 'extra', animKey: 'ts_blade_stab', unitySceneKey: 'ts_skill:二技能二段扎刀', duration: 4.5, scale: 1.0,
+        });
+        world.spawnPureVfx('ts_blade_elec', bx, ch.baseY, dir, {
+          atlasId: 'extra', animKey: 'ts_blade_elec', unitySceneKey: 'ts_skill:扎刀雷电特效', duration: 0.67, scale: 1.0,
+        });
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 2.5 * dir, y: ch.baseY, followType: '不跟随', w: 12.0, h: 2.6,
+          label: '二技能2段', airRange: [0, 12.2], duration: 0.15, dmg: 420, power: 1, orbType: '二技能',
+          vsAir: { eff: '击飞', param: 16.0, anim: '空中受击1' },
+          vsStand: { eff: '击飞', param: 16.0, anim: '空中受击1' },
+          vsGround: { eff: '击飞', param: 16.0, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 10.0, kbDrag: 10.0,
+          hitstop: 0.2, selfHitstop: 0.1, shakeType: '单次', shakeParam: 3,
+          hitVfxType: '属性', hitVfxParam: 2, hitFilter: '闪蓝',
+        });
+      } else if (f === 7) {
+        ch.cancel.combo = false;
+      }
+    } else if (anim === '二技能3段') {
+      if (f === 1) {
+        ch.setVanish(0.35);
+        ch.cancel.combo = true;
+      } else if (f === 2) {
+        ch.teleport4Way(0.0, 8.0, 2.0);
+        playTsSfx(world, 's2_3_1');
+      } else if (f === 7) {
+        ks.s2Stage3CanHold = true;
+      } else if (f === 8) {
+        ch.setInvuln(0.35);
+        playTsSfx(world, 's2_3_2');
+        ch.teleport4Way(0.0, 7.0, 3.0);
+      } else if (f === 3) {
+        ch.flipSelf();
+        ch.cancel.combo = false;
+        ks.s2Stage3CanHold = false;
+        world.triggerScreenShake('上下', 1);
+        this._spawnLightningBall(ch, world);
+        world.spawnPureVfx('ts_lightning_bolt', ch.baseX + 0.5 * ch.facing, ch.baseY, ch.facing, {
+          atlasId: 'extra', animKey: 'ts_lightning_bolt', unitySceneKey: 'ts_skill:二技能3段闪电特效', duration: 0.8, scale: 1.0,
+        });
+        // 鹰佐二技能第三段落雷增加扫地击飞判定
+        world.spawnAttackBox({
+          owner: ch, x: ch.baseX + 0.5 * ch.facing, y: ch.baseY, followType: '不跟随', w: 11.5, h: 2.8,
+          label: '二技能3段', airRange: [0, 12.0], duration: 0.22, dmg: 180, power: 1, orbType: '二技能',
+          vsAir: { eff: '击飞', param: 15.0, anim: '空中受击1' },
+          vsStand: { eff: '击飞', param: 16.0, anim: '空中受击1' },
+          vsGround: { eff: '击飞', param: 16.5, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 6.0, kbDrag: 10.0,
+          hitstop: 0.14, shakeType: '单次', shakeParam: 2, hitVfxType: '属性', hitVfxParam: 2, hitFilter: '闪蓝',
+        });
+      } else if (f === 4) {
+        ch.jump(3.0, 25.0, 20.0);
+      } else if (f === 5) {
+        ch.jump(5.0, -35.0, 20.0);
+      } else if (f === 6) {
+        ch.land();
+        ch.cancel.item = true;
+        ch.cancel.ult = true;
+        ch.cancel.s1 = true;
+        ch.cancel.combo = false;
+      }
+    } else if (anim === '组合技') {
+      if (f === 1) {
+        ks.comboGrabHit = false;
+        ch.startSpeedOverride(ch.moveSpeed * 1.2);
+        ch.setInvuln(0.7);
+        playTsSfx(world, 'combo');
+      } else if (f === 5) {
+        ch.flipFromInput();
+        ch.stopSpeedOverride();
+      } else if (f === 6) {
+        ch.teleportX(6.0);
+        ch.dashHorizontal(7.5, 45.0, 25.0);
+        world.spawnGrabBox({
+          owner: ch, x: ch.baseX - 4.0 * ch.facing, y: ch.baseY, followType: '跟随底座', w: 17.0, h: 2.8,
+          label: '组合技', airRange: [0, 6.0], duration: 0.5, dmg: 350, power: 2, orbType: '组合技',
+          canGrabGround: true, grabTag: '鹰佐组合技抓取', grabEff: '跟随抓取', grabHeight: 0.5,
+          grabAnim: '空中受击1', grabTime: 2.0, breakGrabTag: '鹰佐组合技抓取', grabOffsetX: 2.5 * ch.facing,
+          shakeType: '两次', shakeParam: 2, hitVfxType: '自定义', hitVfxParam: 1, hitFilter: '闪白',
+          grabCallback: '组合技抓取命中检测',
+        });
+      } else if (f === 2) {
+        world.triggerScreenShake('上下', 1);
+      } else if (f === 222) {
+        ch.dashHorizontal(2.0, 15.0, 15.0);
+      } else if (f === 3) {
+        if (ks.comboGrabHit) {
+          // Jump into grab-confirm lift sequence (t=1.7s -> frame ~51 at 30fps)
+          ch.enterAttackStage('组合技', '组合技', 47, false, world);
+        }
+      } else if (f === 10) {
+        ch.flipFromInput();
+        world.spawnGrabBox({
+          owner: ch, x: clamp(ch.baseX + 2.0 * ch.facing, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX), y: ch.baseY,
+          followType: '跟随底座', w: 14.0, h: 2.0, label: '组合技抓取', airRange: [0, 4.0], duration: 0.2,
+          dmg: 10, power: 2, orbType: '组合技', canGrabGround: true, grabTag: '鹰佐组合技抓取',
+          grabEff: '跟随抓取', grabHeight: 2.0, grabAnim: '抓取受击1', grabTime: 1.0, breakGrabTag: '鹰佐组合技抓取', grabOffsetX: 2.0 * ch.facing,
+          hitVfxType: '属性', hitVfxParam: 2,
+        });
+      } else if (f === 14 || f === 12 || f === 13) {
+        const cfg = f === 14 ? { ox: 4.0, h: 3.0, air: 5.0, kb: 7.0 } : f === 12 ? { ox: 6.0, h: 4.0, air: 6.0, kb: 8.0 } : { ox: 8.0, h: 5.8, air: 7.0, kb: 10.0 };
+        world.spawnGrabBox({
+          owner: ch, x: clamp(ch.baseX + cfg.ox * ch.facing, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX), y: ch.baseY,
+          followType: '跟随底座', w: 14.0, h: 2.0, label: '组合技抓取', airRange: [0, cfg.air], duration: 0.2,
+          dmg: 10, power: 2, orbType: '组合技', canGrabGround: true, grabTag: '鹰佐组合技抓取',
+          grabEff: '固定抓取', grabHeight: cfg.h, grabAnim: '抓取受击1', grabTime: 1.0, breakGrabTag: '鹰佐组合技抓取', grabOffsetX: 0,
+          kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: cfg.kb, kbDrag: 20.0, hitVfxType: '属性', hitVfxParam: 2,
+        });
+      } else if (f === 41) {
+        world.spawnGrabBox({
+          owner: ch, x: clamp(ch.baseX + 13.0 * ch.facing, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX), y: ch.baseY,
+          followType: '跟随底座', w: 14.0, h: 2.5, label: '组合技抓取', airRange: [0, 9.0], duration: 0.2,
+          dmg: 150, power: 2, orbType: '组合技', canGrabGround: true, grabTag: '鹰佐组合技抓取',
+          grabEff: '固定抓取', grabHeight: 8.0, grabAnim: '抓取受击1', grabTime: 2.0, breakGrabTag: '鹰佐组合技抓取', grabOffsetX: 0,
+          kbEff: '水平击退', kbPower: 2, kbDir: 1, kbSpd: 13.0, kbDrag: 20.0,
+          shakeType: '单次', shakeParam: 2, hitVfxType: '属性', hitVfxParam: 2,
+        });
+      } else if (f === 42) {
+        world.spawnAttackBox({
+          owner: ch, x: clamp(ch.baseX + 13.0 * ch.facing, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX), y: ch.baseY,
+          followType: '跟随底座', w: 11.0, h: 3.0, label: '一技能', airRange: [0, 9.0], duration: 0.2,
+          dmg: 280, power: 1, orbType: '组合技',
+          vsAir: { eff: '击飞', param: 5.0, anim: '空中受击1' },
+          vsStand: { eff: '击飞', param: 8.0, anim: '空中受击1' },
+          vsGround: { eff: '击飞', param: 8.0, anim: '空中受击1' },
+          kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 10.0, kbDrag: 15.0,
+          shakeType: '单次', shakeParam: 1, hitVfxType: '属性', hitVfxParam: 2,
+        });
+      } else if (f === 43) {
+        world.triggerScreenShake('上下', 2);
+        world.spawnAttackBox({
+          owner: ch, x: clamp(ch.baseX + 13.0 * ch.facing, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX), y: ch.baseY,
+          followType: '跟随底座', w: 11.0, h: 3.0, label: '一技能', airRange: [0, 9.0], duration: 0.2,
+          dmg: 240, power: 1, orbType: '组合技',
+          vsAir: { eff: '击飞', param: 14.0, anim: '空中受击1' },
+          vsStand: { eff: '击飞', param: 14.0, anim: '空中受击1' },
+          vsGround: { eff: '击飞', param: 14.0, anim: '空中受击1' },
+          vsGrab: { eff: '击飞', param: 15.0, anim: '空中受击1' },
+          breakGrabTag: '鹰佐组合技抓取',
+          kbEff: '水平击退', kbPower: 1, kbDir: -1, kbSpd: 15.0, kbDrag: 7.0,
+          hitstop: 0.2, shakeType: '两次', shakeParam: 2, hitVfxType: '属性', hitVfxParam: 2, hitFilter: '闪白',
+        });
+      }
+    } else if (anim === '奥义') {
+      if (f === 91) world.triggerTimeStop(ch, 0.5);
+      else if (f === 6) world.triggerCameraCloseup(ch.baseX + 9.0 * dir, ch.bodyY + 3.2, 30.0, 5.0, 0.95, 30.0, false);
+      else if (f === 9) playTsSfx(world, 'ult1');
+      else if (f === 8) playTsSfx(world, 'ult2');
+      else if (f === 7) playTsSfx(world, 'ult3');
+      else if (f === 2) world.triggerScreenShake('上下', 1);
+      else if (f === 1) {
+        world.spawnGrabBox({
+          owner: ch, x: ch.baseX + 9.5 * dir, y: ch.baseY, followType: '跟随底座', w: 26.0, h: 4.5,
+          label: '奥义抓取', airRange: [0, 13.0], duration: 0.2, dmg: 200, power: 2, orbType: '奥义',
+          canGrabGround: true, grabTag: '鹰佐奥义抓取', grabEff: '固定抓取', grabHeight: 2.8,
+          grabAnim: '抓取受击1', grabTime: 2.0, breakGrabTag: '鹰佐奥义抓取', grabOffsetX: 2.7 * dir,
+          kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 5.0, kbDrag: 25.0,
+          shakeType: '两次', shakeParam: 2, hitFilter: '闪白',
+        });
+      } else if (f === 13) {
+        world.triggerScreenFlash('#ffffff', 0.6, 0.3);
+      } else if (f === 12) {
+        world.triggerScreenFlash('#09090b', 0.55, 1.2);
+      } else if (f === 3) {
+        this._spawnAmaterasu(ch, world);
+      } else if (f === 10) {
+        const ux = clamp(ch.baseX + 10.0 * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+        world.spawnPureVfx('ts_ult_crater', ux, ch.baseY, dir, { unitySceneKey: 'ts_skill:奥义坑', duration: 2.8, scale: 1.0 });
+        world.spawnPureVfx('ts_ult_remnant', ux, ch.baseY, dir, { unitySceneKey: 'ts_skill:奥义残余火', duration: 2.8, scale: 1.0 });
+      }
+    }
+  },
+
+  // ==================== EXACT 佐助鹰佐特效脚本 SPAWNERS ====================
+  _spawn5aFireball(ch, world) {
+    const dir = ch.facing;
+    const tl = world.getVfxTimeline('鹰佐特效脚本:第5A火球特效') || {
+      duration: 0.8,
+      events: [{ t: 0.2, fn: 'B动画事件', int: 1 }],
+    };
+    world.spawnEffect({
+      owner: ch, x: ch.baseX, y: ch.baseY, facing: dir, animName: '第5A火球特效',
+      atlasId: 'procedural', unitySceneKey: 'ts_skill:第5A火球特效', proceduralType: 'ts_5a_fireball', timeline: tl,
+      onEvent(fx, _a, f, w) {
+        if (f === 1) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 4.0 * dir, y: fx.y, followType: '跟随底座', w: 12.0, h: 2.0,
+            label: '普攻', airRange: [0, 15.0], duration: 0.2, dmg: 200, power: 0, orbType: '普攻',
+            vsAir: { eff: '击飞', param: 15.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 15.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 15.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 0, kbDir: 1, kbSpd: 1.0, kbDrag: 5.0,
+            hitstop: 0.15, shakeType: '单次', shakeParam: 3, hitVfxType: '属性', hitVfxParam: 1, hitFilter: '闪红',
+          });
+        }
+      },
+    });
+  },
+
+  _spawnSlideFire(ch, orbType, world) {
+    const dir = ch.facing;
+    const tl = world.getVfxTimeline('一技能滑普攻吐火') || {
+      duration: 1.389,
+      events: [{ t: 0.028, fn: 'B动画事件', int: 1 }, { t: 0.167, fn: 'B动画事件', int: 2 }, { t: 0.417, fn: 'B动画事件', int: 3 }],
+    };
+    world.spawnEffect({
+      owner: ch, x: ch.baseX, y: ch.baseY, facing: dir, animName: '一技能滑普攻吐火',
+      atlasId: 'extra', unitySceneKey: orbType === '二技能' ? 'ts_slide:二技能滑普攻吐火' : 'ts_slide:一技能滑普攻吐火', spriteAnimKey: 'ts_slide_fire', timeline: tl,
+      onEvent(fx, _a, f, w) {
+        if (f === 1) {
+          fx.moveHorizontal(10.0, 30.0);
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '跟随底座', w: 10.0, h: 2.6,
+            label: orbType, airRange: [0, 11.0], duration: 0.3, dmg: 150, power: 1, orbType,
+            vsAir: { eff: '浮空', param: 4.5, anim: '空中受击1' },
+            vsStand: { eff: '僵直', param: 0.9, anim: '地面受击1' },
+            kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 15.0, kbDrag: 5.0,
+            pullEff: '水平吸附', pullX: 3.0 * dir, pullTime: 0.2, pullSpd: 30.0,
+            hitstop: 0.1, shakeType: '单次', shakeParam: 1, hitVfxType: '属性', hitVfxParam: 1,
+          });
+        } else if (f === 2) {
+          fx.clampBounds = true;
+        } else if (f === 3) {
+          w.triggerScreenShake('上下', 2);
+          w.triggerScreenShake('两次', 2);
+          w.spawnPureVfx('fire_pit', fx.x + 2.0 * dir, fx.y, dir, { duration: 1.2, scale: 1.3 });
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 2.0 * dir, y: fx.y, followType: '跟随底座', w: 16.0, h: 3.0,
+            label: orbType, airRange: [0, 11.0], duration: 0.2, dmg: 250, power: 1, orbType,
+            vsAir: { eff: '击飞', param: 16.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 17.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 17.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 5.0, kbDrag: 15.0,
+            pullEff: '水平吸附', pullX: 3.0 * dir, pullTime: 0.15, pullSpd: 20.0,
+            hitstop: 0.15, hitVfxType: '属性', hitVfxParam: 1, hitFilter: '闪红',
+          });
+        }
+      },
+    });
+  },
+
+  _spawnS1Beam(ch, world) {
+    const dir = ch.facing;
+    const tl = world.getVfxTimeline('一技能脱手特效') || {
+      duration: 0.76,
+      events: [{ t: 0.06, fn: 'B动画事件', int: 1 }, { t: 0.16, fn: 'B动画事件', int: 2 }],
+    };
+    world.spawnEffect({
+      owner: ch, x: ch.baseX, y: ch.baseY, facing: dir, animName: '一技能脱手特效',
+      atlasId: 'extra', unitySceneKey: 'ts_ult:一技能脱手特效', spriteAnimKey: 'ts_s1_beam', timeline: tl,
+      onEvent(fx, _a, f, w) {
+        if (f === 1) {
+          w.triggerScreenShake('上下', 1);
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 12.0 * dir, y: fx.y, followType: '跟随底座', w: 16.0, h: 2.2,
+            label: '一技能', airRange: [0, 12.0], duration: 0.2, dmg: 400, power: 1, orbType: '一技能',
+            vsAir: { eff: '击飞', param: 6.0, anim: '空中受击1' },
+            vsStand: { eff: '僵直', param: 0.7, anim: '地面受击1' },
+            vsGround: { eff: '击飞', param: 8.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 15.0, kbDrag: 5.0,
+            pullEff: '水平吸附', pullX: 2.0 * dir, pullTime: 0.1, pullSpd: 40.0,
+            shakeType: '两次', shakeParam: 3, hitVfxType: '属性', hitVfxParam: 2, hitFilter: '闪蓝',
+          });
+        } else if (f === 2) {
+          w.triggerScreenShake('上下', 2);
+          w.spawnPureVfx('ts_s1_crater', clamp(fx.x + 15.0 * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX), fx.y, dir, {
+            unitySceneKey: 'ts_skill:千鸟锐枪坑',
+            duration: 1.56,
+            scale: 1.0,
+          });
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 12.0 * dir, y: fx.y, followType: '跟随底座', w: 26.0, h: 2.2,
+            label: '一技能', airRange: [0, 12.0], duration: 0.2, dmg: 500, power: 1, orbType: '一技能',
+            vsAir: { eff: '击飞', param: 17.0, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 19.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 19.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 5.0, kbDrag: 15.0,
+            hitstop: 0.15, shakeType: '单次', shakeParam: 1, hitVfxType: '属性', hitVfxParam: 2, hitFilter: '闪蓝',
+          });
+        }
+      },
+    });
+  },
+
+  _spawnLightningBall(ch, world) {
+    const dir = ch.facing;
+    const tl = world.getVfxTimeline('鹰佐雷球动画:二技能三段雷球') || {
+      duration: 1.188,
+      events: [{ t: 0.0625, fn: 'B动画事件', int: 1 }, { t: 0.125, fn: 'B动画事件', int: 2 }, { t: 0.4375, fn: 'B动画事件', int: 3 }, { t: 0.5625, fn: 'B动画事件', int: 4 }],
+    };
+    world.spawnEffect({
+      owner: ch, x: ch.baseX, y: ch.baseY, facing: dir, animName: '二技能三段雷球',
+      atlasId: 'extra', unitySceneKey: 'ts_ball:二技能三段雷球', spriteAnimKey: 'ts_lightning_ball', timeline: tl,
+      state: { exploded: false, trackTimer: 0, destroyTimer: 0 },
+      onUpdate(fx, dt) {
+        const ks = ch.kitState;
+        if (fx.state.trackTimer > 0) {
+          const dx = ks.ballTargetX - fx.x;
+          const dy = ks.ballTargetY - fx.y;
+          const dist = Math.hypot(dx, dy);
+          const step = 40.0 * dt;
+          if (dist <= step || dist < 0.05) {
+            fx.x = ks.ballTargetX;
+            fx.y = ks.ballTargetY;
+          } else {
+            fx.x += (dx / dist) * step;
+            fx.y += (dy / dist) * step;
+          }
+        }
+        if (fx.state.destroyTimer > 0) {
+          fx.state.destroyTimer = Math.max(0, fx.state.destroyTimer - dt);
+        }
+      },
+      onHitCallback(cb) {
+        if (cb === '雷球检测' && !this.state.exploded) {
+          this.state.exploded = true;
+          this.state.trackTimer = 0;
+          this.state.destroyTimer = 0;
+          this.switchStage('二技能三段雷球', 15); // jump directly to explosion
+        }
+      },
+      onEvent(fx, _a, f, w) {
+        const ks = ch.kitState;
+        if (f === 1) {
+          fx.state.exploded = false;
+        } else if (f === 2) {
+          fx.state.trackTimer = 2.0;
+          fx.state.destroyTimer = 4.0;
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '跟随底座', w: 6.5, h: 2.4,
+            label: '二技能', airRange: [0, 10.5], duration: 0.7, dmg: 20, power: 1, orbType: '二技能',
+            vsAir: { eff: '击飞', param: 4.0, anim: '空中受击1' },
+            vsStand: { eff: '僵直', param: 0.5, anim: '地面受击1' },
+            vsGround: { eff: '击飞', param: 14.0, anim: '空中受击1' },
+            kbEff: '急停', hitstop: 0.15, hitCallback: '雷球检测',
+          });
+        } else if (f === 3) {
+          const dist = Math.hypot(fx.x - ks.ballTargetX, fx.y - ks.ballTargetY);
+          if (dist > 0.15 && !fx.state.exploded && fx.state.destroyTimer > 0.1) {
+            fx.switchStage('二技能三段雷球', 5);
+            fx.state.trackTimer = 2.0;
+          } else {
+            fx.state.exploded = true;
+            fx.state.trackTimer = 0;
+            fx.state.destroyTimer = 0;
+          }
+        } else if (f === 4) {
+          w.triggerScreenShake('上下', 2);
+          playTsSfx(w, 's2_elec', 'sfx');
+          w.spawnPureVfx('ts_blade_elec', fx.x, fx.y, dir, {
+            atlasId: 'extra', animKey: 'ts_blade_elec', unitySceneKey: 'ts_skill:扎刀雷电特效', duration: 0.67, scale: 1.15,
+          });
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x, y: fx.y, followType: '跟随底座', w: 9.0, h: 2.8,
+            label: '二技能', airRange: [0, 15.0], duration: 0.24, dmg: 400, power: 1, orbType: '二技能',
+            vsAir: { eff: '击飞', param: 17.5, anim: '空中受击1' },
+            vsStand: { eff: '击飞', param: 17.5, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 18.0, anim: '空中受击1' },
+            kbEff: '水平击退', kbPower: 1, kbDir: 1, kbSpd: 5.0, kbDrag: 10.0,
+            hitstop: 0.2, hitVfxType: '属性', hitVfxParam: 2, hitFilter: '闪蓝',
+          });
+        }
+      },
+    });
+  },
+
+  _spawnAmaterasu(ch, world) {
+    const dir = ch.facing;
+    const tl = world.getVfxTimeline('鹰佐奥义脱手特效') || {
+      duration: 3.356,
+      events: [
+        { t: 0.489, fn: 'B动画事件', int: 0 },
+        ...Array.from({ length: 19 }, (_, i) => ({ t: Number((0.6 + i * 0.111).toFixed(4)), fn: 'B动画事件', int: 1 })),
+        { t: 2.711, fn: 'B动画事件', int: 2 },
+        { t: 2.844, fn: 'B动画事件', int: 3 },
+      ],
+    };
+    world.spawnEffect({
+      owner: ch, x: ch.baseX, y: ch.baseY, facing: dir, animName: '鹰佐奥义脱手特效',
+      atlasId: 'extra', unitySceneKey: 'ts_ult:鹰佐奥义脱手特效', spriteAnimKey: 'ts_ult_fire', timeline: tl,
+      onEvent(fx, _a, f, w) {
+        if (f === 0) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 12.0 * dir, y: fx.y, followType: '跟随底座', w: 24.0, h: 4.5,
+            label: '奥义', airRange: [0, 18.0], duration: 0.2, dmg: 150, power: 1, orbType: '奥义',
+            vsAir: { eff: '击飞', param: 6.0, anim: '空中受击2' },
+            vsStand: { eff: '击飞', param: 8.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 8.0, anim: '空中受击2' },
+            vsGrab: { eff: '击飞', param: 10.0, anim: '空中受击1' },
+            breakGrabTag: '鹰佐奥义抓取', hitstop: 0.15, shakeType: '单次', shakeParam: 1, hitVfxType: '属性', hitVfxParam: 4,
+          });
+        } else if (f === 1) {
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 12.0 * dir, y: fx.y, followType: '跟随底座', w: 24.0, h: 4.5,
+            label: '奥义', airRange: [0, 18.0], duration: 0.2, dmg: 90, power: 1, orbType: '奥义',
+            vsAir: { eff: '击飞', param: 2.0, anim: '空中受击2' },
+            vsStand: { eff: '击飞', param: 2.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 2.0, anim: '空中受击2' },
+            shakeType: '单次', shakeParam: 1, hitVfxType: '属性', hitVfxParam: 4,
+          });
+        } else if (f === 2) {
+          w.triggerScreenShake('上下', 1);
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 12.0 * dir, y: fx.y, followType: '跟随底座', w: 24.0, h: 4.5,
+            label: '奥义', airRange: [0, 18.0], duration: 0.2, dmg: 130, power: 1, orbType: '奥义',
+            vsAir: { eff: '击飞', param: 6.0, anim: '空中受击2' },
+            vsStand: { eff: '击飞', param: 6.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 6.0, anim: '空中受击2' },
+            shakeType: '单次', shakeParam: 1, hitVfxType: '属性', hitVfxParam: 4,
+          });
+        } else if (f === 3) {
+          w.triggerScreenShake('上下', 2);
+          w.spawnAttackBox({
+            owner: ch, ownerVfx: fx, x: fx.x + 12.0 * dir, y: fx.y, followType: '跟随底座', w: 24.0, h: 4.5,
+            label: '奥义', airRange: [0, 18.0], duration: 0.2, dmg: 150, power: 1, orbType: '奥义',
+            vsAir: { eff: '击飞', param: 12.0, anim: '空中受击2' },
+            vsStand: { eff: '击飞', param: 14.0, anim: '空中受击1' },
+            vsGround: { eff: '击飞', param: 14.0, anim: '空中受击2' },
+            hitstop: 0.18, shakeType: '单次', shakeParam: 1, hitVfxType: '属性', hitVfxParam: 4,
+          });
+        }
+      },
+    });
+  },
+
+  // Exact 鹰佐_困难人机自定义
+  hardAiDecide(ch, aiState, dx, dy, target) {
+    if (aiState === '攻击') {
+      if (ch.ultPoints >= 4 && ch.cd.s1 <= 6 && target.cd.sub >= 8) return 'ultimate';
+      if (ch.cd.s1 <= 0 && (target.cd.sub > 12.5 || ch.ultPoints === 0)) return 'skill1';
+      if (ch.cd.s2 <= 0 && (target.cd.sub > 12 || ch.ultPoints < 2)) return 'skill2';
+      if (ch.s2Stage2Timer > 0 || ch.s2Stage3Timer > 0) return 'skill2';
+      if (['二技能1段', '二技能2段', '二技能3段'].includes(ch.attackState) && target.cd.sub > 12) return 'skill1';
+    } else if (aiState === '追击') {
+      if (ch.cd.s1 <= 0 && dx <= 21 && dy <= 2) return 'skill1';
+      if (ch.cd.s1 <= 0 && ['二技能2段', '二技能3段'].includes(ch.attackState) && dx <= 16 && dy <= 3) return 'skill1';
+      if (ch.ultPoints >= 4 && ch.cd.s1 <= 6 && target.cd.sub >= 8 && !target.isInvuln && dx <= 20 && dy <= 2) return 'ultimate';
+      if ((ch.attackState === '普攻1段' || ch.attackState === '普攻3段') && dx <= 6.5 && dy <= 1) return 'attack';
+      if (ch.attackState === '普攻2段' && dx <= 12 && dy <= 1) return 'attack';
+      if (ch.cd.s2 <= 0 && ch.s2Stage2Timer <= 0 && dx <= 16 && dy <= 2.5) return 'skill2';
+      if (ch.s2Stage2Timer > 0 && dx <= 4 && dy <= 2) return 'skill2';
+      if ((ch.s2Stage3Timer > 0 || ch.attackState === '二技能3段') && dx <= 12 && dy <= 2.5) return 'skill2';
+    } else if (aiState === '走位') {
+      if ((ch.cd.s2 <= 0 || ch.s2Stage3Timer > 0) && dx <= 5 && dy <= 2) return 'skill2';
+      if (['二技能2段', '二技能3段'].includes(ch.attackState) && ch.cd.s1 <= 0 && dx <= 5 && dy <= 2) return 'skill1';
+      if (ch.attackState === '一技能' && ch.s2Stage2Timer > 0 && dx <= 5 && dy <= 2) return 'skill2';
+    }
+    return null;
+  },
+};
+
+
+  /* ===== src/assets.js ===== */
+/* src/assets.js */
+
+/**
+ * Sprite Atlas, Stage Image & WebAudio / BGM Asset Manager
+ * Loads packed PNG atlases + JSON frame metadata, stages, UI icons, and OGG audio with BGM looping & mute control.
+ */
+
+class AssetManager {
+  constructor(audioSettings = {}) {
+    this.images = new Map();
+    this.atlases = new Map(); // id -> { image, data }
+    this.unityVfxScenes = {};
+    this.unityParticles = {};
+    this.failed = [];
+    this.audioBuffers = new Map();
+    this.audioHtml = new Map();
+    this.audioPools = new Map();
+    this.lastPlayedAt = new Map();
+    this.isFileProtocol = typeof window !== 'undefined' && window.location?.protocol === 'file:';
+
+    this.audioCtx = null;
+    this.bgmAudio = null;
+    this.currentBgmPath = null;
+    this.unlocked = false;
+
+    this.settings = {
+      masterVolume: audioSettings.masterVolume ?? 0.8,
+      bgmVolume: audioSettings.bgmVolume ?? 0.35,
+      sfxVolume: audioSettings.sfxVolume ?? 0.85,
+      voiceVolume: audioSettings.voiceVolume ?? 0.9,
+      muted: Boolean(audioSettings.muted),
+    };
+    this.onError = null;
+    this.stats = { imagesLoaded: 0, imagesFailed: 0, audioLoaded: 0, audioFailed: 0 };
+  }
+
+  setErrorListener(fn) {
+    this.onError = fn;
+  }
+
+  updateAudioSettings(partial) {
+    Object.assign(this.settings, partial);
+    if (this.bgmAudio) {
+      this.bgmAudio.muted = this.settings.muted;
+      this.bgmAudio.volume = Math.max(0, Math.min(1, this.settings.masterVolume * this.settings.bgmVolume));
+    }
+  }
+
+  unlockAudio() {
+    if (!this.unlocked) {
+      this.unlocked = true;
+      try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (Ctx && !this.audioCtx) this.audioCtx = new Ctx();
+      } catch {
+        // Fallback to HTMLAudioElement
+      }
+    }
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      this.audioCtx.resume().catch(() => {});
+    }
+    if (this.bgmAudio && this.bgmAudio.paused && !this.settings.muted) {
+      this.bgmAudio.play().catch(() => {});
+    }
+  }
+
+  playBgm(relPath) {
+    if (!relPath) return;
+    if (this.currentBgmPath === relPath && this.bgmAudio) {
+      if (!this.settings.muted && this.bgmAudio.paused) {
+        this.bgmAudio.play().catch(() => {});
+      }
+      return;
+    }
+    this.stopBgm();
+    this.currentBgmPath = relPath;
+    const el = new Audio(relPath);
+    el.loop = true;
+    el.muted = this.settings.muted;
+    el.volume = Math.max(0, Math.min(1, this.settings.masterVolume * this.settings.bgmVolume));
+    this.bgmAudio = el;
+    if (this.unlocked && !this.settings.muted) {
+      el.play().catch(() => {});
+    }
+  }
+
+  stopBgm() {
+    if (this.bgmAudio) {
+      try {
+        this.bgmAudio.pause();
+        this.bgmAudio.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      this.bgmAudio = null;
+    }
+    this.currentBgmPath = null;
+  }
+
+  loadImage(relPath) {
+    if (!relPath) return Promise.resolve(null);
+    if (this.images.has(relPath)) return Promise.resolve(this.images.get(relPath));
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => {
+        this.images.set(relPath, img);
+        this.stats.imagesLoaded += 1;
+        resolve(img);
+      };
+      img.onerror = () => {
+        this.stats.imagesFailed += 1;
+        const msg = `图像加载失败: ${relPath}`;
+        this.failed.push(msg);
+        if (this.onError) this.onError(msg);
+        resolve(null);
+      };
+      img.src = relPath;
+    });
+  }
+
+  getImage(relPath) {
+    return relPath ? this.images.get(relPath) || null : null;
+  }
+
+  async loadJson(jsonPath) {
+    if (typeof window !== 'undefined' && window.__EMBEDDED_JSON__ && Object.prototype.hasOwnProperty.call(window.__EMBEDDED_JSON__, jsonPath)) {
+      return window.__EMBEDDED_JSON__[jsonPath];
+    }
+    const res = await fetch(jsonPath);
+    if (!res.ok) throw new Error(`配置读取失败: ${jsonPath}`);
+    return res.json();
+  }
+
+  async loadAtlas(id, jsonPath) {
+    const data = await this.loadJson(jsonPath);
+    const img = await this.loadImage(data.image);
+    const atlas = { id, image: img, data };
+    this.atlases.set(id, atlas);
+    return atlas;
+  }
+
+  getAtlas(id) {
+    return this.atlases.get(id) || null;
+  }
+
+  async preloadAudio(relPath) {
+    if (!relPath) return false;
+    if (this.audioHtml.has(relPath) || this.audioBuffers.has(relPath)) return true;
+
+    // Lightweight audio registration: keep memory footprint minimal on mobile WebViews
+    try {
+      const el = new Audio();
+      el.preload = 'none';
+      el.src = relPath;
+      this.audioHtml.set(relPath, el);
+      this.stats.audioLoaded += 1;
+      return true;
+    } catch (err) {
+      this.stats.audioFailed += 1;
+      const msg = `音频加载失败: ${relPath} (${err?.message || 'err'})`;
+      this.failed.push(msg);
+      if (this.onError) this.onError(msg);
+      return false;
+    }
+  }
+
+  playAudio(relPath, channel = 'sfx') {
+    if (!relPath || this.settings.muted) return false;
+    const chVol = channel === 'voice' ? this.settings.voiceVolume : this.settings.sfxVolume;
+    const vol = Math.max(0, Math.min(1, this.settings.masterVolume * chVol));
+    if (vol <= 0.001) return false;
+
+    const now = performance.now();
+    if (now - (this.lastPlayedAt.get(relPath) || 0) < 42) return false;
+    this.lastPlayedAt.set(relPath, now);
+
+    this.unlockAudio();
+
+    if (!this.isFileProtocol && this.audioCtx && this.audioBuffers.has(relPath)) {
+      try {
+        const src = this.audioCtx.createBufferSource();
+        src.buffer = this.audioBuffers.get(relPath);
+        const gain = this.audioCtx.createGain();
+        gain.gain.value = vol;
+        src.connect(gain);
+        gain.connect(this.audioCtx.destination);
+        src.start(0);
+        return true;
+      } catch {
+        // fallback below
+      }
+    }
+
+    try {
+      let pool = this.audioPools.get(relPath);
+      if (!pool) {
+        pool = { idx: 0, els: [] };
+        this.audioPools.set(relPath, pool);
+      }
+      let el;
+      if (pool.els.length < 2) {
+        el = new Audio(relPath);
+        pool.els.push(el);
+      } else {
+        el = pool.els[pool.idx % pool.els.length];
+        pool.idx += 1;
+        try {
+          el.currentTime = 0;
+        } catch {
+          // ignore if not ready
+        }
+      }
+      el.volume = vol;
+      const p = el.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async preloadRoster(rosterData, onProgress = null) {
+    const atlasTasks = [
+      ['shared', rosterData.sharedUi.sharedAtlas],
+      ...(rosterData.sharedUi.extraAtlas ? [['extra', rosterData.sharedUi.extraAtlas]] : []),
+      ...Object.entries(rosterData.sharedUi.unityVfxAtlases || {}),
+      ...rosterData.characters.map((c) => [c.id, c.atlasJson]),
+    ];
+
+    const imgSet = new Set();
+    const audioSet = new Set();
+
+    // Load Unity multi-layer VFX scenes & ParticleSystem definitions first so we can preload all PS textures!
+    if (rosterData.sharedUi.unityVfxScenesJson) {
+      this.unityVfxScenes = await this.loadJson(rosterData.sharedUi.unityVfxScenesJson);
+    }
+    if (rosterData.sharedUi.unityParticlesJson) {
+      this.unityParticles = await this.loadJson(rosterData.sharedUi.unityParticlesJson);
+      for (const list of Object.values(this.unityParticles || {})) {
+        for (const em of list || []) {
+          if (em.tex) imgSet.add(em.tex);
+        }
+      }
+    }
+
+    // Title assets
+    Object.entries(rosterData.titleScene || {}).forEach(([k, v]) => {
+      if (!v) return;
+      if (v.endsWith('.mp3') || v.endsWith('.ogg')) audioSet.add(v);
+      else imgSet.add(v);
+    });
+
+    // Stages
+    for (const st of rosterData.stages || []) {
+      Object.values(st.layers || {}).forEach((p) => p && imgSet.add(p));
+      if (st.bgm) audioSet.add(st.bgm);
+    }
+
+    // Shared UI & FX Textures
+    if (rosterData.sharedUi.ringAlly) imgSet.add(rosterData.sharedUi.ringAlly);
+    if (rosterData.sharedUi.ringEnemy) imgSet.add(rosterData.sharedUi.ringEnemy);
+    if (rosterData.sharedUi.bannerBattleStart) imgSet.add(rosterData.sharedUi.bannerBattleStart);
+    if (rosterData.sharedUi.bannerKo) imgSet.add(rosterData.sharedUi.bannerKo);
+    Object.values(rosterData.sharedUi.sfx || {}).forEach((a) => a && audioSet.add(a));
+    Object.values(rosterData.sharedUi.fxTextures || {}).forEach((p) => p && imgSet.add(p));
+
+    // Characters (+ all authentic HD Finisher Artworks, Easter Eggs & voices)
+    for (const ch of rosterData.characters || []) {
+      [ch.portrait, ch.cutin, ch.finisherArt, ...Object.values(ch.icons || {})].forEach((p) => p && imgSet.add(p));
+      for (const f of [...(ch.finishers || []), ...(ch.easterFinishers || [])]) {
+        if (f?.art) imgSet.add(f.art);
+        if (f?.voice) audioSet.add(f.voice);
+      }
+      Object.values(ch.audio || {}).forEach((a) => a && audioSet.add(a));
+    }
+
+    // Scrolls & Summons
+    for (const item of [...(rosterData.scrolls || []), ...(rosterData.summons || [])]) {
+      if (item.icon) imgSet.add(item.icon);
+      if (item.sfx) audioSet.add(item.sfx);
+      if (item.hitSfx) audioSet.add(item.hitSfx);
+    }
+
+    const total = atlasTasks.length + imgSet.size + audioSet.size;
+    let done = 0;
+    const bump = () => {
+      done += 1;
+      if (onProgress) onProgress(done, total);
+    };
+
+    await Promise.all(atlasTasks.map(([id, p]) => this.loadAtlas(id, p).finally(bump)));
+    await Promise.all([...imgSet].map((p) => this.loadImage(p).finally(bump)));
+    await Promise.all([...audioSet].map((p) => this.preloadAudio(p).finally(bump)));
+
+    return {
+      atlasesLoaded: this.atlases.size,
+      imagesLoaded: this.stats.imagesLoaded,
+      imagesFailed: this.stats.imagesFailed,
+      audioLoaded: this.stats.audioLoaded,
+      audioFailed: this.stats.audioFailed,
+      failed: [...this.failed],
+    };
+  }
+}
+
+
+  /* ===== src/input.js ===== */
+/* src/input.js */
+
+/**
+ * 《HTML火影1.0》Responsive Input Manager
+ * Matches original `战斗通用事件_按键检测` (`Input.GetKey` continuous polling!) PLUS:
+ * - 220ms action input buffer so early taps right before a cancel window NEVER drop!
+ * - Sequential anti-ghosting slide buffer (e.g., U then I, I then U, U then J within 0.34s)
+ *   so laptop/membrane keyboards with 2-key rollover NEVER fail combo skills!
+ * - Dedicated remappable `combo` shortcut key (`H` for 1P, `Num7` for 2P)
+ * - Virtual joystick + mobile wheel slide-to-combo support + blur protection
+ */
+
+const ACTION_LABELS = Object.freeze({
+  up: '向上移动 (Y-)',
+  down: '向下移动 (Y+)',
+  left: '向左移动 (X-)',
+  right: '向右移动 (X+)',
+  attack: '普攻 (按住连A)',
+  skill1: '一技能 (死二长按三段)',
+  skill2: '二技能',
+  combo: '组合技快捷 (防键位冲突)',
+  ultimate: '奥义 (4豆)',
+  sub: '替身术',
+  subAlt: '替身术(备用键)',
+  scroll: '秘卷',
+  summon: '通灵',
+  subSkill: '子技能',
+});
+
+const COMBAT_ACTIONS = [
+  'attack', 'skill1', 'skill2', 'combo', 'ultimate', 'scroll', 'summon', 'sub', 'subSkill',
+];
+
+const BUFFER_WINDOW_MS = 230;
+const SLIDE_WINDOW_MS = 340;
+
+function formatKeyCode(code) {
+  if (!code) return '-';
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code.startsWith('Numpad')) return 'Num' + code.slice(6);
+  const map = {
+    Space: 'Space',
+    ShiftLeft: 'L-Shift',
+    ShiftRight: 'R-Shift',
+    ArrowLeft: '←',
+    ArrowRight: '→',
+    ArrowUp: '↑',
+    ArrowDown: '↓',
+    Comma: ',',
+    Period: '.',
+    Slash: '/',
+    Semicolon: ';',
+    Quote: "'",
+    BracketLeft: '[',
+    BracketRight: ']',
+    Enter: 'Enter',
+    Escape: 'Esc',
+  };
+  return map[code] || code;
+}
+
+class InputManager {
+  constructor(initialKeybinds) {
+    this.keybinds = JSON.parse(JSON.stringify(initialKeybinds));
+    this.heldCodes = new Set();
+    this.virtualHeld = { p1: new Set(), p2: new Set() };
+    this.queuedPresses = { p1: new Set(), p2: new Set() };
+    this.pressTimestamps = { p1: new Map(), p2: new Map() }; // action -> performance.now()
+    this.lastActionHistory = { p1: [], p2: [] }; // [{ action, ts }]
+    this.dirBuffer = { p1: { x: 0, ts: 0, justX: 0 }, p2: { x: 0, ts: 0, justX: 0 } };
+    this.stickVec = { x: 0, y: 0, active: false };
+    this._prevStickDirX = 0;
+    this.remappingTarget = null;
+    this.handlers = { pause: null, toggleHitboxes: null, anyGesture: null };
+
+    this._onKeyDown = this._handleKeyDown.bind(this);
+    this._onKeyUp = this._handleKeyUp.bind(this);
+    this._onBlur = this.clearAll.bind(this);
+    this._onVis = () => { if (document.hidden) this.clearAll(); };
+  }
+
+  attach() {
+    window.addEventListener('keydown', this._onKeyDown, { passive: false });
+    window.addEventListener('keyup', this._onKeyUp);
+    window.addEventListener('blur', this._onBlur);
+    document.addEventListener('visibilitychange', this._onVis);
+  }
+
+  setHandler(name, fn) {
+    this.handlers[name] = fn;
+  }
+
+  setKeybinds(kb) {
+    this.keybinds = JSON.parse(JSON.stringify(kb));
+    this.clearAll();
+  }
+
+  setJoystickVector(x, y, active) {
+    this.stickVec.x = x;
+    this.stickVec.y = y;
+    this.stickVec.active = active;
+    const dirX = active ? (x > 0.28 ? 1 : x < -0.28 ? -1 : 0) : 0;
+    if (dirX !== 0 && dirX !== this._prevStickDirX) {
+      this.onLocalPress?.(dirX > 0 ? 'right' : 'left');
+      this.dirBuffer.p1.x = dirX;
+      this.dirBuffer.p1.ts = performance.now();
+      this.dirBuffer.p1.justX = dirX;
+    }
+    this._prevStickDirX = dirX;
+  }
+
+  _recordPress(player, action) {
+    if (player === 'p1') this.onLocalPress?.(action);
+    const now = performance.now();
+    if (action === 'left' || action === 'right') {
+      const dx = action === 'right' ? 1 : -1;
+      if (this.dirBuffer[player]) {
+        this.dirBuffer[player].x = dx;
+        this.dirBuffer[player].ts = now;
+        this.dirBuffer[player].justX = dx;
+      }
+      return;
+    }
+    this.queuedPresses[player]?.add(action);
+    this.pressTimestamps[player]?.set(action, now);
+    const hist = this.lastActionHistory[player];
+    if (hist) {
+      hist.push({ action, ts: now });
+      if (hist.length > 6) hist.shift();
+    }
+  }
+
+  pressVirtual(player, action) {
+    if (this.handlers.anyGesture) this.handlers.anyGesture();
+    this.virtualHeld[player]?.add(action);
+    this._recordPress(player, action);
+  }
+
+  releaseVirtual(player, action) {
+    this.virtualHeld[player]?.delete(action);
+  }
+
+  consumeBuffer(player, action) {
+    this.pressTimestamps[player]?.delete(action);
+  }
+
+  startRemap(player, action) {
+    return new Promise((resolve) => {
+      this.remappingTarget = { player, action, resolve };
+    });
+  }
+
+  cancelRemap() {
+    if (this.remappingTarget) {
+      const r = this.remappingTarget.resolve;
+      this.remappingTarget = null;
+      r(null);
+    }
+  }
+
+  getConflicts() {
+    const map = new Map();
+    for (const player of ['p1', 'p2']) {
+      for (const [action, code] of Object.entries(this.keybinds[player] || {})) {
+        if (!code) continue;
+        if (!map.has(code)) map.set(code, []);
+        map.get(code).push({ player, action });
+      }
+    }
+    const list = [];
+    for (const [code, owners] of map.entries()) {
+      if (owners.length > 1) list.push({ code, owners });
+    }
+    return list;
+  }
+
+  clearAll() {
+    this.onReset?.();
+    this.heldCodes.clear();
+    this.virtualHeld.p1.clear();
+    this.virtualHeld.p2.clear();
+    this.queuedPresses.p1.clear();
+    this.queuedPresses.p2.clear();
+    this.pressTimestamps.p1.clear();
+    this.pressTimestamps.p2.clear();
+    this.lastActionHistory.p1.length = 0;
+    this.lastActionHistory.p2.length = 0;
+    this.dirBuffer.p1 = { x: 0, ts: 0, justX: 0 };
+    this.dirBuffer.p2 = { x: 0, ts: 0, justX: 0 };
+    this.stickVec = { x: 0, y: 0, active: false };
+    this._prevStickDirX = 0;
+  }
+
+  _handleKeyDown(e) {
+    if (e.target?.tagName === "INPUT") return;
+    if (this.handlers.anyGesture) this.handlers.anyGesture();
+
+    if (this.remappingTarget) {
+      e.preventDefault();
+      e.stopPropagation();
+      const { player, action, resolve } = this.remappingTarget;
+      this.remappingTarget = null;
+      if (e.code === 'Escape') return resolve(null);
+      this.keybinds[player][action] = e.code;
+      return resolve(e.code);
+    }
+
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+    if (e.code === 'Escape') {
+      if (this.handlers.pause) this.handlers.pause();
+      return;
+    }
+    if (e.code === 'F3') {
+      e.preventDefault();
+      if (this.handlers.toggleHitboxes) this.handlers.toggleHitboxes();
+      return;
+    }
+
+    const matched = this._findActions(e.code);
+    if (matched.length > 0) e.preventDefault();
+
+    const isFresh = !this.heldCodes.has(e.code);
+    this.heldCodes.add(e.code);
+    if (isFresh) {
+      for (const { player, action } of matched) {
+        if (this.remoteP2 && player === "p2") continue;
+        const normalized = action === 'subAlt' ? 'sub' : action;
+        this._recordPress(player, normalized);
+      }
+    }
+  }
+
+  _handleKeyUp(e) {
+    this.heldCodes.delete(e.code);
+  }
+
+  _findActions(code) {
+    const out = [];
+    for (const player of ['p1', 'p2']) {
+      for (const [action, bound] of Object.entries(this.keybinds[player] || {})) {
+        if (bound === code) out.push({ player, action });
+      }
+    }
+    return out;
+  }
+
+  _held(player, action) {
+    if (this.virtualHeld[player]?.has(action)) return true;
+    if (this.remoteP2 && player === "p2") return false;
+    const code = this.keybinds[player]?.[action];
+    if (code && this.heldCodes.has(code)) return true;
+    if (action === 'sub') {
+      const alt = this.keybinds[player]?.subAlt;
+      if (alt && this.heldCodes.has(alt)) return true;
+    }
+    return false;
+  }
+
+  getP1VisualStick() {
+    if (this.stickVec.active) return { x: this.stickVec.x, y: this.stickVec.y };
+    const x = (this._held('p1', 'right') ? 1 : 0) - (this._held('p1', 'left') ? 1 : 0);
+    const y = (this._held('p1', 'down') ? 1 : 0) - (this._held('p1', 'up') ? 1 : 0);
+    const len = Math.hypot(x, y);
+    return len > 0 ? { x: x / len, y: y / len } : { x: 0, y: 0 };
+  }
+
+  pollPlayer(player) {
+    const now = performance.now();
+    const justPressed = {};
+    for (const act of this.queuedPresses[player]) justPressed[act] = true;
+    this.queuedPresses[player].clear();
+
+    const held = {};
+    const buffered = {};
+    const tsMap = this.pressTimestamps[player];
+    for (const act of COMBAT_ACTIONS) {
+      held[act] = this._held(player, act);
+      const t = tsMap.get(act);
+      if (t !== undefined) {
+        if (now - t <= BUFFER_WINDOW_MS) {
+          buffered[act] = true;
+        } else {
+          tsMap.delete(act);
+        }
+      }
+    }
+
+    // Detect sequential slide-combo (e.g. skill1 -> skill2 or skill2 -> skill1 within 340ms) without needing simultaneous press!
+    const hist = this.lastActionHistory[player];
+    while (hist.length > 0 && now - hist[0].ts > SLIDE_WINDOW_MS) hist.shift();
+    let slidePair = null;
+    if (hist.length >= 2) {
+      const prev = hist[hist.length - 2];
+      const curr = hist[hist.length - 1];
+      if (curr.ts - prev.ts <= SLIDE_WINDOW_MS && prev.action !== curr.action) {
+        slidePair = `${prev.action}->${curr.action}`;
+      }
+    }
+
+    let up = this._held(player, 'up');
+    let down = this._held(player, 'down');
+    let left = this._held(player, 'left');
+    let right = this._held(player, 'right');
+
+    if (player === 'p1' && this.stickVec.active) {
+      if (this.stickVec.y < -0.28) up = true;
+      if (this.stickVec.y > 0.28) down = true;
+      if (this.stickVec.x < -0.28) left = true;
+      if (this.stickVec.x > 0.28) right = true;
+    }
+
+    const db = this.dirBuffer[player];
+    const dirJustPressedX = db ? db.justX : 0;
+    if (db) db.justX = 0;
+    const dirBufferX = db && db.x !== 0 && now - db.ts <= BUFFER_WINDOW_MS ? db.x : 0;
+
+    return {
+      up,
+      down,
+      left,
+      right,
+      dirBufferX,
+      dirJustPressedX,
+      consumeDirBuffer: () => {
+        if (db) {
+          db.x = 0;
+          db.ts = 0;
+        }
+      },
+      justPressed,
+      held,
+      buffered,
+      slidePair,
+      consume: (act) => this.consumeBuffer(player, act),
+    };
+  }
+}
+
+
+  /* ===== src/render.js ===== */
+/* src/render.js */
+
+/**
+ * 《HTML火影1.0》Unity-Scale 2.5D Pixel Renderer
+ * - Exact Camera projection: orthoSize = 8.0 -> visible height = 16.0 Unity units (45 px/u on 1280x720)
+ * - Exact per-character Unity PPU (White Mask=15.0, Tobirama=16.0, Taka Sasuke=10.5) -> huge ~245px crisp pixel sprites!
+ * - Layered authentic stage parallax (`beach`, `rain`, `konoha`, `valley`)
+ * - Massive particle-textured Fire Pits, Fire Tornadoes, Wind Vortices, Kamui Dimension, Water Waves, Lightning Balls
+ * - Floating Crit/Normal Damage Numbers, Subtitles, Ult Cut-in Banner, Hit Flash, and F3 2.5D Hitbox/Height Debugger
+ */
+
+
+const CHAR_VFX_PREFIX = {
+  white_mask: 'char_wm',
+  edo_tobirama: 'char_tb',
+  taka_sasuke: 'char_ts',
+};
+
+// Map Chinese Unity AnimatorState names -> { atlas: 'char'|'extra', anim: key }
+const ANIM_STATE_MAP = {
+  white_mask: {
+    待机: { atlas: 'char', anim: 'idle' },
+    移动: { atlas: 'char', anim: 'walk' },
+    '待机（虚化）': { atlas: 'char', anim: 'idle_phase' },
+    '移动（虚化）': { atlas: 'char', anim: 'walk_phase' },
+    出场: { atlas: 'char', anim: 'intro' },
+    普攻1段: { atlas: 'char', anim: 'attack1' },
+    普攻2段: { atlas: 'char', anim: 'attack2' },
+    普攻3段: { atlas: 'char', anim: 'attack3' },
+    普攻4段: { atlas: 'char', anim: 'attack4' },
+    普攻5段: { atlas: 'char', anim: 'attack5' },
+    强化普攻: { atlas: 'char', anim: 'attack_enh' },
+    一技能1段: { atlas: 'char', anim: 'skill1' },
+    一技能强化: { atlas: 'char', anim: 'skill1_enh' },
+    二技能1段: { atlas: 'char', anim: 'skill2' },
+    二技能强化: { atlas: 'char', anim: 'skill2_enh' },
+    组合技: { atlas: 'char', anim: 'combo_skill' },
+    宇智波反弹1段: { atlas: 'char', anim: 'reflect1' },
+    宇智波反弹2段: { atlas: 'char', anim: 'reflect2' },
+    宇智波反弹3段: { atlas: 'char', anim: 'reflect3' },
+    反弹过渡: { atlas: 'char', anim: 'walk_phase' },
+    小奥义: { atlas: 'extra', anim: 'wm_mini_ult' },
+    奥义: { atlas: 'char', anim: 'ult' },
+    替身: { atlas: 'char', anim: 'sub' },
+    秘卷通灵: { atlas: 'char', anim: 'cast_item' },
+    地面受击1: { atlas: 'char', anim: 'hurt1' },
+    地面受击2: { atlas: 'char', anim: 'hurt2' },
+    空中受击1: { atlas: 'char', anim: 'air_hurt' },
+    空中受击2: { atlas: 'char', anim: 'air_hurt' },
+    抓取受击1: { atlas: 'char', anim: 'hurt2' },
+    抓取受击2: { atlas: 'char', anim: 'hurt2' },
+    下落: { atlas: 'char', anim: 'fall' },
+    弹地: { atlas: 'char', anim: 'bounce' },
+    躺地: { atlas: 'char', anim: 'knockdown' },
+    起身: { atlas: 'char', anim: 'recover' },
+    死亡: { atlas: 'char', anim: 'death' },
+  },
+  edo_tobirama: {
+    待机: { atlas: 'char', anim: 'idle' },
+    移动: { atlas: 'char', anim: 'walk' },
+    出场: { atlas: 'char', anim: 'intro' },
+    普攻1段: { atlas: 'char', anim: 'attack1' },
+    普攻2段: { atlas: 'char', anim: 'attack2' },
+    普攻3段: { atlas: 'char', anim: 'attack3' },
+    普攻4段: { atlas: 'char', anim: 'attack4' },
+    普攻5段: { atlas: 'char', anim: 'attack5' },
+    普攻6段: { atlas: 'char', anim: 'attack6' },
+    一技能结印: { atlas: 'extra', anim: 'tb_s1_seal' },
+    一技能1段: { atlas: 'char', anim: 'skill1_1' },
+    一技能2段: { atlas: 'char', anim: 'skill1_2' },
+    一技能3段: { atlas: 'char', anim: 'skill1_3' },
+    二技能1段: { atlas: 'char', anim: 'skill2' },
+    二技能换位: { atlas: 'char', anim: 'skill2_swap' },
+    组合技: { atlas: 'extra', anim: 'tb_combo_body' },
+    奥义: { atlas: 'char', anim: 'ult' },
+    替身: { atlas: 'char', anim: 'sub' },
+    秘卷通灵: { atlas: 'char', anim: 'cast_item' },
+    地面受击1: { atlas: 'char', anim: 'hurt1' },
+    地面受击2: { atlas: 'char', anim: 'hurt2' },
+    空中受击1: { atlas: 'char', anim: 'air_hurt' },
+    空中受击2: { atlas: 'char', anim: 'air_hurt' },
+    抓取受击1: { atlas: 'char', anim: 'hurt2' },
+    抓取受击2: { atlas: 'char', anim: 'hurt2' },
+    下落: { atlas: 'char', anim: 'fall' },
+    弹地: { atlas: 'char', anim: 'bounce' },
+    躺地: { atlas: 'char', anim: 'knockdown' },
+    起身: { atlas: 'char', anim: 'recover' },
+    死亡: { atlas: 'char', anim: 'death' },
+  },
+  taka_sasuke: {
+    待机: { atlas: 'char', anim: 'idle' },
+    移动: { atlas: 'char', anim: 'walk' },
+    出场: { atlas: 'char', anim: 'intro' },
+    普攻1段: { atlas: 'char', anim: 'attack1' },
+    普攻2段: { atlas: 'char', anim: 'attack2' },
+    普攻3段: { atlas: 'char', anim: 'attack3' },
+    普攻4段: { atlas: 'char', anim: 'attack4' },
+    普攻5段: { atlas: 'char', anim: 'attack5' },
+    一技能: { atlas: 'char', anim: 'skill1' },
+    一技能滑普攻: { atlas: 'char', anim: 'skill1_slide' },
+    二技能滑普攻: { atlas: 'extra', anim: 'ts_s2_slide' },
+    二技能1段: { atlas: 'char', anim: 'skill2_1' },
+    二技能2段: { atlas: 'char', anim: 'skill2_2' },
+    二技能3段: { atlas: 'char', anim: 'skill2_3' },
+    组合技: { atlas: 'extra', anim: 'ts_combo_body' },
+    奥义: { atlas: 'char', anim: 'ult' },
+    替身: { atlas: 'char', anim: 'sub' },
+    秘卷通灵: { atlas: 'char', anim: 'cast_item' },
+    地面受击1: { atlas: 'char', anim: 'hurt1' },
+    地面受击2: { atlas: 'char', anim: 'hurt2' },
+    空中受击1: { atlas: 'char', anim: 'air_hurt' },
+    空中受击2: { atlas: 'char', anim: 'air_hurt' },
+    抓取受击1: { atlas: 'char', anim: 'hurt2' },
+    抓取受击2: { atlas: 'char', anim: 'hurt2' },
+    下落: { atlas: 'char', anim: 'fall' },
+    弹地: { atlas: 'char', anim: 'bounce' },
+    躺地: { atlas: 'char', anim: 'knockdown' },
+    起身: { atlas: 'char', anim: 'recover' },
+    死亡: { atlas: 'char', anim: 'death' },
+  },
+};
+
+class GameRenderer {
+  constructor(canvas, assets, settings, rosterData) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.assets = assets;
+    this.settings = settings;
+    this.rosterData = rosterData;
+    this.rainDrops = Array.from({ length: 75 }, (_, i) => ({
+      x: (i * 197.3) % 1280,
+      y: (i * 83.7) % 720,
+      len: 18 + (i % 16),
+      spd: 580 + (i % 5) * 90,
+    }));
+    this.titleTime = 0;
+    this.flashCanvas = document.createElement('canvas');
+    this.flashCanvas.width = 512;
+    this.flashCanvas.height = 512;
+    this.flashCtx = this.flashCanvas.getContext('2d');
+    this.particleRunner = new UnityParticleSystemRunner();
+    this._activeEmitterKeys = new Set();
+    this._w2sBound = (wx, wy, cam) => this.worldToScreen(wx, wy, cam);
+  }
+
+  // Unity world (wx, wy, wzHeight) -> Canvas (sx, sy)
+  worldToScreen(wx, wy, cam) {
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+    const ppuScreen = H / (cam.orthoSize * 2.0); // at orthoSize=8 & H=720 -> 45 px / Unity unit
+    const sx = W * 0.5 + (wx - cam.x) * ppuScreen;
+    const sy = H * 0.5 - (wy - (cam.y + cam.shakeY)) * ppuScreen;
+    return { sx, sy, ppuScreen };
+  }
+
+  renderTitle(dt) {
+    this.titleTime += dt;
+    const ctx = this.ctx;
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+    ctx.clearRect(0, 0, W, H);
+
+    const bg = this.assets.getImage(this.rosterData.titleScene?.bg);
+    if (bg) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      const scale = Math.max(W / bg.width, H / bg.height);
+      const dw = bg.width * scale;
+      const dh = bg.height * scale;
+      ctx.drawImage(bg, (W - dw) * 0.5, (H - dh) * 0.5, dw, dh);
+      ctx.restore();
+    } else {
+      const grad = ctx.createLinearGradient(0, 0, 0, H);
+      grad.addColorStop(0, '#0f172a');
+      grad.addColorStop(1, '#1e1b4b');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    // Subtle dark gradient on left for crisp readable menu buttons
+    const mask = ctx.createLinearGradient(0, 0, W * 0.62, 0);
+    mask.addColorStop(0, 'rgba(6, 9, 18, 0.82)');
+    mask.addColorStop(0.65, 'rgba(6, 9, 18, 0.42)');
+    mask.addColorStop(1, 'rgba(6, 9, 18, 0.0)');
+    ctx.fillStyle = mask;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  renderBattle(world, dt) {
+    const ctx = this.ctx;
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+    const cam = world.camera;
+    const ppuScreen = H / (cam.orthoSize * 2.0);
+
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, W, H);
+
+    // 1. Stage Parallax Background
+    this._drawStage(world, cam, ppuScreen, dt);
+
+    // 2. Kamui Space Dimension Override (when White Mask used 小奥义!)
+    if (world.kamuiSpaceActive) {
+      this._drawKamuiDimension(W, H, world.battleElapsed);
+    }
+
+    // 3. Ground-plane persistent VFX (fire pits, craters, summon seals, water puddles, stabbed blades)
+    const GROUND_VFX_KINDS = ['fire_pit', 'fire_pit_big', 'fx_summon_seal', 'tb_water_pool', 'tb_ground_water', 'ts_s1_crater', 'ts_ult_crater', 'ts_ult_remnant', 'ts_blade_stab', 'wm_3a_rock'];
+    for (const pv of world.pureVfx) {
+      if (GROUND_VFX_KINDS.includes(pv.kind)) {
+        this._drawPureVfx(pv, cam, ppuScreen, world.battleElapsed, dt, this.visualRng ??= createRng(13579));
+      }
+    }
+
+    // 4. Depth-sorted actors (Characters + Attack Effects sorted by ground baseY descending: higher Y = further back!)
+    this._activeEmitterKeys.clear();
+    const drawList = [];
+    for (const ch of world.characters) {
+      drawList.push({ y: ch.baseY, kind: 'char', obj: ch });
+    }
+    for (const fx of world.effects) {
+      drawList.push({ y: fx.y - 0.05, kind: 'fx', obj: fx });
+    }
+    drawList.sort((a, b) => b.y - a.y);
+
+    for (const item of drawList) {
+      if (item.kind === 'char') {
+        this._drawCharacter(item.obj, cam, ppuScreen, world.battleElapsed, dt, this.visualRng ??= createRng(13579));
+      } else {
+        this._drawEffectEntity(item.obj, cam, ppuScreen, world.battleElapsed, dt, this.visualRng ??= createRng(13579));
+      }
+    }
+
+    // 5. Foreground Pure VFX (wind fields, Kamui portals, hit sparks, smoke, Raijin flashes)
+    for (const pv of world.pureVfx) {
+      if (!GROUND_VFX_KINDS.includes(pv.kind)) {
+        this._drawPureVfx(pv, cam, ppuScreen, world.battleElapsed, dt, this.visualRng ??= createRng(13579));
+      }
+    }
+
+    // 5b. Real-time Unity ParticleSystem Simulation & Rendering!
+    this.particleRunner.pruneStale(this._activeEmitterKeys);
+    this.particleRunner.update(dt);
+    this.particleRunner.render(ctx, this.assets, cam, this._w2sBound, ppuScreen);
+
+    // 6. Weather rain overlay
+    const stage = this.rosterData.stages.find((s) => s.id === world.stageId);
+    if (stage?.weather === 'rain' && !world.kamuiSpaceActive) {
+      this._drawRain(dt, W, H);
+    }
+
+    // 7. Debug 2.5D Hitboxes & Height Ranges (F3)
+    if (this.settings.gameplay?.showHitboxes) {
+      this._drawDebugBoxes(world, cam, ppuScreen);
+    }
+
+    // 8. Floating Damage Numbers (Crit / Normal)
+    this._drawDamageTexts(world, cam);
+
+    // 9. Radial Blur / Hit Screen Flash / Ult Cut-in Banner / Subtitles
+    this._drawPostOverlays(world, W, H);
+  }
+
+  _drawStage(world, cam, ppuScreen, dt) {
+    const ctx = this.ctx;
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+    const stage = this.rosterData.stages.find((s) => s.id === world.stageId) || this.rosterData.stages[0];
+
+    const sky = this.assets.getImage(stage?.layers?.sky);
+    const mid = this.assets.getImage(stage?.layers?.mid);
+    const ground = this.assets.getImage(stage?.layers?.ground);
+
+    // Arena ground top (Y = MAP_Y_MAX = +1.0) and bottom (Y = MAP_Y_MIN = -5.0)
+    const topFloor = this.worldToScreen(0, WORLD.MAP_Y_MAX + 0.35, cam).sy;
+    const botFloor = this.worldToScreen(0, WORLD.MAP_Y_MIN - 1.5, cam).sy;
+
+    // 1. Sky backdrop fills full upper sky down behind horizon (never leaves black gaps!)
+    const skyScroll = -cam.x * ppuScreen * 0.22;
+    if (sky) {
+      const skyH = Math.max(topFloor + 80, H * 0.58);
+      const skyW = Math.max(W, (sky.width / sky.height) * skyH);
+      const startX = W * 0.5 - skyW * 0.5 + skyScroll;
+      for (let x = startX - skyW; x <= W + skyW; x += skyW - 2) {
+        ctx.drawImage(sky, Math.floor(x), 0, Math.ceil(skyW + 2), Math.ceil(skyH));
+      }
+    } else {
+      ctx.fillStyle = '#0ea5e9';
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    // 2. Midground horizon layer (seamless horizontal tiling right on horizon line)
+    if (mid) {
+      const midScroll = -cam.x * ppuScreen * 0.52;
+      const isBeach = world.stageId === 'beach';
+      const midH = isBeach ? Math.round(H * 0.16) : Math.round(H * 0.42);
+      const midW = Math.max(320, (mid.width / mid.height) * midH);
+      const midY = isBeach ? topFloor - midH * 0.92 : topFloor - midH * 0.78;
+      const stepW = isBeach ? midW - 2 : Math.max(120, midW * 0.86);
+      const startX = W * 0.5 - midW * 0.5 + midScroll;
+      for (let x = startX - stepW * 3; x <= W + stepW * 3; x += stepW) {
+        ctx.drawImage(mid, Math.floor(x), Math.round(midY), Math.ceil(midW + 2), Math.ceil(midH));
+      }
+    }
+
+    // 3. Ground fighting plane (标准 world scroll covering [-15, 15] + margins)
+    const leftEdge = this.worldToScreen(WORLD.MAP_X_MIN - 12, 0, cam).sx;
+    const rightEdge = this.worldToScreen(WORLD.MAP_X_MAX + 12, 0, cam).sx;
+    const floorW = rightEdge - leftEdge;
+    const floorH = Math.max(H - topFloor + 24, botFloor - topFloor);
+    if (ground) {
+      ctx.drawImage(ground, Math.floor(leftEdge), Math.round(topFloor - 6), Math.ceil(floorW), Math.ceil(floorH + 12));
+    } else {
+      ctx.fillStyle = '#d9b98b';
+      ctx.fillRect(0, topFloor, W, H - topFloor);
+    }
+
+    // Subtle arena X boundary pillars so player clearly feels wall corners (-15 / +15)
+    const wallL = this.worldToScreen(WORLD.MAP_X_MIN, 0, cam).sx;
+    const wallR = this.worldToScreen(WORLD.MAP_X_MAX, 0, cam).sx;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.moveTo(wallL, topFloor);
+    ctx.lineTo(wallL, H);
+    ctx.moveTo(wallR, topFloor);
+    ctx.lineTo(wallR, H);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawKamuiDimension(W, H, t) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.fillStyle = 'rgba(14, 10, 28, 0.76)';
+    ctx.fillRect(0, 0, W, H);
+    // Iconic Kamui geometric floating blocks
+    ctx.strokeStyle = 'rgba(139, 92, 246, 0.35)';
+    ctx.fillStyle = 'rgba(30, 22, 58, 0.65)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 14; i++) {
+      const bx = ((i * 137 + t * 18) % (W + 160)) - 80;
+      const by = 110 + (i % 5) * 115 + Math.sin(t * 1.2 + i) * 12;
+      const bw = 46 + (i % 4) * 28;
+      const bh = 64 + (i % 3) * 34;
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.strokeRect(bx, by, bw, bh);
+    }
+    ctx.restore();
+  }
+
+  _getFrameFromAtlas(atlasId, animKey, animTime, loop = false) {
+    const atlas = this.assets.getAtlas(atlasId);
+    if (!atlas || !atlas.image) return null;
+    const anim = atlas.data.animations?.[animKey] || atlas.data.vfx?.[animKey];
+    if (!anim) return null;
+
+    // Support both v2 format (`frames: [frameId]`, `fps`) and extra_vfx format (`frames: [{t, f}]`, `duration`)
+    const frames = anim.frames || [];
+    if (frames.length === 0) return null;
+
+    let frameId = null;
+    if (typeof frames[0] === 'string') {
+      const fps = anim.fps || 14;
+      let idx = Math.floor(animTime * fps);
+      idx = loop ? idx % frames.length : Math.min(frames.length - 1, Math.max(0, idx));
+      frameId = frames[idx];
+    } else {
+      const dur = anim.duration || 0.6;
+      const t = loop && dur > 0 ? animTime % dur : Math.min(dur, Math.max(0, animTime));
+      frameId = frames[0].id || frames[0].f;
+      for (let i = 0; i < frames.length; i++) {
+        if (frames[i].t <= t + 1e-4) frameId = frames[i].id || frames[i].f;
+        else break;
+      }
+    }
+
+    const fRect = atlas.data.frames?.[frameId];
+    if (!fRect) return null;
+    const ppu = fRect.ppu || anim.ppu || atlas.data.defaultPpu || 15.0;
+    return { image: atlas.image, rect: fRect, ppu, anim };
+  }
+
+  _drawCharacter(ch, cam, ppuScreen, time, dt = 0, rng = null) {
+    const ctx = this.ctx;
+    const baseScreen = this.worldToScreen(ch.baseX, ch.baseY, cam);
+    const bodyScreen = this.worldToScreen(ch.baseX, ch.bodyY, cam);
+
+    // Resolve authentic Unity built-in child VFX scene for this character animation (exact PPU, offset, scale!)
+    const vfxPref = CHAR_VFX_PREFIX[ch.charId];
+    const childKey = vfxPref ? `${vfxPref}:${ch.currentAnim}` : null;
+    const childScene = childKey ? this.assets.unityVfxScenes?.[childKey] : null;
+    const childPs = childKey ? this.assets.unityParticles?.[childKey] : null;
+    if (childPs && dt > 0) {
+      const emKey = `ch_${ch.slot}_${childKey}`;
+      this._activeEmitterKeys.add(emKey);
+      this.particleRunner.emitForClip(emKey, childPs, ch.animTime, dt, ch.baseX, ch.bodyY, ch.facing, rng);
+    }
+
+    // 1. Ground ring / shadow (底座贴图)
+    if (ch.baseAlpha > 0.02) {
+      ctx.save();
+      ctx.globalAlpha = ch.baseAlpha * (ch.airHeight > 0.2 ? Math.max(0.35, 1 - ch.airHeight * 0.08) : 0.92);
+      const ringImg = this.assets.getImage(
+        ch.team === '己方' ? this.rosterData.sharedUi.ringAlly : this.rosterData.sharedUi.ringEnemy,
+      );
+      const rw = 2.6 * ppuScreen;
+      const rh = 1.05 * ppuScreen;
+      if (ringImg) {
+        ctx.drawImage(ringImg, baseScreen.sx - rw * 0.5, baseScreen.sy - rh * 0.5, rw, rh);
+      } else {
+        ctx.fillStyle = ch.team === '己方' ? 'rgba(56,189,248,0.45)' : 'rgba(248,113,113,0.45)';
+        ctx.beginPath();
+        ctx.ellipse(baseScreen.sx, baseScreen.sy, rw * 0.5, rh * 0.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    if (ch.isVanished && ch.spriteAlpha < 0.08) return;
+
+    // 1b. Behind-character Unity child VFX layers (sortingOrder < 0, e.g. 底特效 / 底烟雾 / 背景)
+    if (childScene) {
+      drawUnityScene(ctx, this.assets, childScene, ch.animTime, ch.baseX, ch.bodyY, ch.facing, cam, this._w2sBound, ppuScreen, {
+        orderFilter: 'behind',
+        alpha: ch.spriteAlpha,
+      });
+    }
+
+    // 2. Resolve sprite frame from exact character state map
+    const stateMap = ANIM_STATE_MAP[ch.charId] || {};
+    const entry = stateMap[ch.currentAnim] || { atlas: 'char', anim: 'idle' };
+    const atlasId = entry.atlas === 'extra' ? 'extra' : ch.charId;
+    const isLoop = ['待机', '移动', '待机（虚化）', '移动（虚化）', '弹地', '躺地', '下落'].includes(ch.currentAnim);
+    let resolved = this._getFrameFromAtlas(atlasId, entry.anim, ch.animTime, isLoop);
+    if (!resolved) {
+      resolved = this._getFrameFromAtlas(ch.charId, 'idle', time, true);
+    }
+    if (!resolved) return;
+
+    const { image, rect, ppu } = resolved;
+    // EXACT Unity world-unit scale: 1 sprite pixel = (1 / ppu) Unity units -> (ppuScreen / ppu) canvas px!
+    const pxScale = ppuScreen / (ch.config?.ppu || ppu);
+    const dw = rect.w * pxScale;
+    const dh = rect.h * pxScale;
+    const ax = (rect.px ?? rect.ax ?? rect.w * 0.5) * pxScale;
+    const ay = (rect.py ?? rect.ay ?? rect.h) * pxScale;
+
+    ctx.save();
+    ctx.translate(Math.round(bodyScreen.sx), Math.round(bodyScreen.sy));
+    if (ch.facing < 0) ctx.scale(-1, 1);
+
+    // Alpha: phasing / wakeup / substitution / vanished
+    let alpha = ch.spriteAlpha;
+    if (ch.specialForm === '虚化') alpha = Math.min(alpha, 0.52);
+    if (ch.isVanished) alpha = Math.min(alpha, 0.14);
+    ctx.globalAlpha = alpha;
+
+    // Super Armor / Shield golden-red aura glow
+    if (ch.isShield) {
+      ctx.shadowColor = '#ef4444';
+      ctx.shadowBlur = 22;
+    } else if (ch.isSuperArmor || ch.armorLevel >= 2) {
+      ctx.shadowColor = '#facc15';
+      ctx.shadowBlur = 18;
+    } else if (ch.kitState?.redEyeGlow) {
+      ctx.shadowColor = '#dc2626';
+      ctx.shadowBlur = 16;
+    }
+
+    // Draw main sprite (with silhouette-masked Hit Flash on offscreen scratch canvas so no bounding-box artifacts!)
+    if (ch.hitFlashTimer > 0 && ch.hitFlashColor && this.flashCtx) {
+      const fc = this.flashCanvas;
+      const fctx = this.flashCtx;
+      const cw = Math.ceil(dw) + 4;
+      const chh = Math.ceil(dh) + 4;
+      if (fc.width < cw) fc.width = cw;
+      if (fc.height < chh) fc.height = chh;
+      fctx.clearRect(0, 0, cw, chh);
+      fctx.imageSmoothingEnabled = false;
+      fctx.globalCompositeOperation = 'source-over';
+      fctx.globalAlpha = 1;
+      fctx.drawImage(image, rect.x, rect.y, rect.w, rect.h, 2, 2, dw, dh);
+      fctx.globalCompositeOperation = 'source-atop';
+      fctx.fillStyle = ch.hitFlashColor;
+      fctx.globalAlpha = ch.hitFlashAmount * (ch.hitFlashTimer / 0.3);
+      fctx.fillRect(0, 0, cw, chh);
+      fctx.globalCompositeOperation = 'source-over';
+      ctx.drawImage(fc, 0, 0, cw, chh, -ax - 2, -ay - 2, cw, chh);
+    } else {
+      ctx.drawImage(image, rect.x, rect.y, rect.w, rect.h, -ax, -ay, dw, dh);
+    }
+
+    ctx.restore();
+
+    // 2b. Front-of-character Unity child VFX layers (sortingOrder >= 0, EXACT Unity PPU/pos/scale — fixes oversized Tobirama slash!)
+    if (childScene) {
+      drawUnityScene(ctx, this.assets, childScene, ch.animTime, ch.baseX, ch.bodyY, ch.facing, cam, this._w2sBound, ppuScreen, {
+        orderFilter: 'front',
+        alpha: ch.spriteAlpha,
+      });
+    }
+
+    // Sharingan Red-Eye indicator above White Mask when skill enhancement active
+    if (ch.kitState?.redEyeGlow) {
+      ctx.save();
+      const ex = bodyScreen.sx;
+      const ey = bodyScreen.sy - 4.7 * ppuScreen;
+      const pulse = 1 + Math.sin(time * 12) * 0.14;
+      ctx.fillStyle = '#dc2626';
+      ctx.shadowColor = '#ef4444';
+      ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.arc(ex, ey, 9 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = '#111827';
+      ctx.beginPath();
+      ctx.arc(ex, ey, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Super Armor / Shield ring badge on character
+    if (ch.isSuperArmor || ch.isShield) {
+      ctx.save();
+      ctx.strokeStyle = ch.isShield ? 'rgba(239,68,68,0.85)' : 'rgba(250,204,21,0.82)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(bodyScreen.sx, bodyScreen.sy - 2.3 * ppuScreen, 1.45 * ppuScreen, 2.4 * ppuScreen, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  _drawEffectEntity(fx, cam, ppuScreen, time, dt = 0, rng = null) {
+    const ctx = this.ctx;
+    const pos = this.worldToScreen(fx.x, fx.y + fx.zOffset, cam);
+
+    // 0. PRIORITY: Genuine Exported Unity Multi-Layer Prefab + ParticleSystem!
+    if (fx.unitySceneKey) {
+      const uScene = this.assets.unityVfxScenes?.[fx.unitySceneKey];
+      const uPs = this.assets.unityParticles?.[fx.unitySceneKey];
+      const isWmVortex = ['wm_fire_wave', 'wm_fire_wave_enh', 'wm_combo_wind', 'wm_combo_fire'].includes(fx.proceduralType);
+      if (uPs && dt > 0 && !isWmVortex) {
+        const emKey = `fx_${fx.id}_${fx.unitySceneKey}`;
+        this._activeEmitterKeys.add(emKey);
+        this.particleRunner.emitForClip(emKey, uPs, fx.animTime, dt, fx.x, fx.y + fx.zOffset, fx.facing, rng);
+      }
+      if (uScene) {
+        drawUnityScene(ctx, this.assets, uScene, fx.animTime, fx.x, fx.y + fx.zOffset, fx.facing, cam, this._w2sBound, ppuScreen, {
+          scaleX: fx.scaleX,
+          scaleY: fx.scaleY,
+        });
+        if (!isWmVortex) return;
+      }
+    }
+
+    // 1. Sprite-based Attack Effects (fallback for clips without multi-layer Unity export, e.g. lightning ball / S1 beam)
+    if (fx.atlasId !== 'procedural' && fx.spriteAnimKey) {
+      const resolved = this._getFrameFromAtlas(fx.atlasId, fx.spriteAnimKey, fx.animTime, false);
+      if (resolved) {
+        const { image, rect, ppu } = resolved;
+        const pxScale = ppuScreen / ppu;
+        const dw = rect.w * pxScale * fx.scaleX;
+        const dh = rect.h * pxScale * fx.scaleY;
+        const ax = (rect.px ?? rect.ax ?? rect.w * 0.5) * pxScale * fx.scaleX;
+        const ay = (rect.py ?? rect.ay ?? rect.h) * pxScale * fx.scaleY;
+        ctx.save();
+        ctx.translate(Math.round(pos.sx), Math.round(pos.sy));
+        if (fx.facing < 0) ctx.scale(-1, 1);
+        ctx.drawImage(image, rect.x, rect.y, rect.w, rect.h, -ax, -ay, dw, dh);
+        ctx.restore();
+        return;
+      }
+    }
+
+    // 2. Massive Texture-Layered Procedural VFX (matching live_game_cap.webp!)
+    const pType = fx.proceduralType;
+    if (!pType) return;
+
+    const progress = Math.min(1, fx.animTime / Math.max(0.05, fx.duration));
+    const fade = progress > 0.8 ? (1 - progress) / 0.2 : 1.0;
+
+    ctx.save();
+    ctx.translate(pos.sx, pos.sy);
+    ctx.globalAlpha = fade;
+
+    if (pType === 'wm_fire_wave' || pType === 'wm_fire_wave_enh') {
+      const big = pType === 'wm_fire_wave_enh';
+      const wPx = (big ? 11.5 : 8.2) * ppuScreen;
+      const hPx = (big ? 8.8 : 6.2) * ppuScreen;
+      this._drawLayeredFireTornado(ctx, wPx, hPx, time, big);
+    } else if (pType === 'wm_combo_wind') {
+      const wPx = 13.5 * ppuScreen;
+      const hPx = 9.0 * ppuScreen;
+      this._drawLayeredWindVortex(ctx, wPx, hPx, time);
+    } else if (pType === 'wm_combo_fire') {
+      const wPx = 15.0 * ppuScreen;
+      const hPx = 11.5 * ppuScreen;
+      this._drawLayeredFireTornado(ctx, wPx, hPx, time, true);
+    } else if (pType === 'wm_shuriken') {
+      ctx.save();
+      ctx.translate(fx.facing * 4.5 * ppuScreen, -2.5 * ppuScreen);
+      ctx.rotate(time * 22 * fx.facing);
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.fillStyle = '#334155';
+      ctx.lineWidth = 4;
+      for (let i = 0; i < 4; i++) {
+        ctx.rotate(Math.PI / 2);
+        ctx.beginPath();
+        ctx.moveTo(0, -10);
+        ctx.lineTo(68, -22);
+        ctx.lineTo(42, 6);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (pType === 'wm_paper_bomb') {
+      const r = (1.5 + progress * 3.8) * ppuScreen;
+      const g = ctx.createRadialGradient(0, -1.8 * ppuScreen, 8, 0, -1.8 * ppuScreen, r);
+      g.addColorStop(0, '#fef08a');
+      g.addColorStop(0.45, '#f97316');
+      g.addColorStop(1, 'rgba(220,38,38,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(0, -1.8 * ppuScreen, r, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (pType === 'wm_black_rods') {
+      ctx.strokeStyle = '#09090b';
+      ctx.shadowColor = '#a855f7';
+      ctx.shadowBlur = 16;
+      ctx.lineWidth = 9;
+      for (let i = -2; i <= 2; i++) {
+        ctx.beginPath();
+        ctx.moveTo(i * 42 - 35, -7.5 * ppuScreen);
+        ctx.lineTo(i * 28 + 12, 8);
+        ctx.stroke();
+      }
+    } else if (pType === 'wm_ult_gedo') {
+      // Colossal crimson shockwave & Gedo pillar blast
+      const rad = (5.5 + Math.sin(time * 18) * 1.4 + progress * 5.0) * ppuScreen;
+      const g = ctx.createRadialGradient(0, -4.0 * ppuScreen, 20, 0, -4.0 * ppuScreen, rad);
+      g.addColorStop(0, 'rgba(254, 240, 138, 0.95)');
+      g.addColorStop(0.35, 'rgba(239, 68, 68, 0.85)');
+      g.addColorStop(0.75, 'rgba(127, 29, 29, 0.45)');
+      g.addColorStop(1, 'rgba(15, 23, 42, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(0, -4.0 * ppuScreen, rad, 0, Math.PI * 2);
+      ctx.fill();
+      this._drawLayeredFireTornado(ctx, 18 * ppuScreen, 12 * ppuScreen, time, true);
+    } else if (pType === 'tb_ult_bombs') {
+      // Tandem Paper Bombs + Tidal Wave (tobirama_ult_wave.webp + tobirama_water_orb.webp!)
+      const waveImg = this.assets.getImage('assets/fx_textures/tobirama_ult_wave.webp');
+      const orbImg = this.assets.getImage('assets/fx_textures/tobirama_water_orb.webp');
+      const shiftX = fx.facing * 12.0 * ppuScreen;
+      if (waveImg) {
+        ctx.drawImage(waveImg, shiftX - 420, -240, 840, 260);
+      }
+      if (orbImg) {
+        const s = 1.0 + Math.sin(time * 16) * 0.14;
+        ctx.drawImage(orbImg, shiftX - 200 * s, -320 * s, 400 * s, 260 * s);
+      }
+      // Red explosive bursts
+      const r = (4.5 + Math.sin(time * 24) * 1.5) * ppuScreen;
+      const g = ctx.createRadialGradient(shiftX, -3.5 * ppuScreen, 16, shiftX, -3.5 * ppuScreen, r);
+      g.addColorStop(0, 'rgba(255,255,220,0.92)');
+      g.addColorStop(0.4, 'rgba(249,115,22,0.75)');
+      g.addColorStop(1, 'rgba(220,38,38,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(shiftX, -3.5 * ppuScreen, r, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (pType === 'ts_5a_fireball') {
+      const shiftX = fx.facing * 4.0 * ppuScreen;
+      const r = 4.2 * ppuScreen;
+      const g = ctx.createRadialGradient(shiftX, -2.5 * ppuScreen, 10, shiftX, -2.5 * ppuScreen, r);
+      g.addColorStop(0, '#fef08a');
+      g.addColorStop(0.45, '#f97316');
+      g.addColorStop(1, 'rgba(220,38,38,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(shiftX, -2.5 * ppuScreen, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  _drawLayeredFireTornado(ctx, wPx, hPx, time, big) {
+    // Authentic Unity White Mask Fire Tornado using clean alpha flame/spiral textures (ZERO box/strip artifacts!)
+    const flame1 = this.assets.getImage('assets/fx_textures/fire_flame1.webp');
+    const flame2 = this.assets.getImage('assets/fx_textures/fire_flame2.webp') || flame1;
+    const coreTex = this.assets.getImage('assets/fx_textures/wm_fire_core.webp') || flame1;
+    const spiralTex = this.assets.getImage('assets/fx_textures/wm_fire_spiral.webp');
+    const ringTex = this.assets.getImage('assets/fx_textures/wm_fire_ring.webp');
+    const swirlTex = this.assets.getImage('assets/fx_textures/fire_swirl.webp');
+
+    ctx.save();
+    // 1. Ground heat ring (`sce_1802_0`)
+    if (ringTex) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.72;
+      const rw = wPx * (0.9 + Math.sin(time * 16) * 0.05);
+      const rh = hPx * 0.25;
+      ctx.drawImage(ringTex, -rw * 0.5, -rh * 0.52, rw, rh);
+      ctx.restore();
+    }
+
+    // 2. Sculpted crimson-orange vortex cone matching hitbox
+    const coneW = wPx * 0.72;
+    const coneH = hPx * 0.84;
+    const g = ctx.createLinearGradient(0, 0, 0, -coneH);
+    g.addColorStop(0, 'rgba(255, 241, 168, 0.85)');
+    g.addColorStop(0.28, 'rgba(249, 115, 22, 0.78)');
+    g.addColorStop(0.72, 'rgba(220, 38, 38, 0.52)');
+    g.addColorStop(1, 'rgba(153, 27, 27, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(-coneW * 0.22, 0);
+    ctx.quadraticCurveTo(-coneW * 0.52, -coneH * 0.48, -coneW * 0.42, -coneH);
+    ctx.lineTo(coneW * 0.42, -coneH);
+    ctx.quadraticCurveTo(coneW * 0.52, -coneH * 0.48, coneW * 0.22, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    // 3. Swirling crisp orange/gold flame tongues (`fire_flame1` + `fire_flame2` + `wm_fire_core`)
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const bands = big ? 7 : 5;
+    for (let i = 0; i < bands; i++) {
+      const phase = ((time * 2.4 + i / bands) % 1);
+      const yPos = -phase * coneH * 0.88;
+      const widthScale = 0.42 + phase * 0.58;
+      const sway = Math.sin(time * 12 + i * 1.9) * coneW * 0.16;
+      const fw = coneW * 0.52 * widthScale;
+      const fh = coneH * (0.42 + (i % 2) * 0.1);
+      const tex = i % 3 === 0 ? coreTex : i % 2 === 0 ? flame1 : flame2;
+      if (tex) {
+        ctx.save();
+        ctx.globalAlpha = Math.sin(phase * Math.PI) * 0.76;
+        ctx.translate(sway, yPos);
+        ctx.rotate(Math.sin(time * 8 + i) * 0.26);
+        ctx.drawImage(tex, -fw * 0.5, -fh * 0.5, fw, fh);
+        ctx.restore();
+      }
+    }
+
+    // 4. Crisp golden spiral wind rings (`tra_0812` & `fire_swirl`) wrapping around the fire tornado
+    const rings = big ? 4 : 3;
+    for (let r = 0; r < rings; r++) {
+      const ry = -coneH * (0.16 + r * 0.23);
+      const rw = coneW * (0.64 + r * 0.16 + Math.sin(time * 15 + r) * 0.05);
+      const rh = coneH * 0.17;
+      const rtex = r % 2 === 0 ? spiralTex : swirlTex;
+      if (rtex) {
+        ctx.save();
+        ctx.globalAlpha = 0.72 - r * 0.08;
+        ctx.translate(0, ry);
+        if ((Math.floor(time * 10) + r) % 2 === 0) ctx.scale(-1, 1);
+        ctx.drawImage(rtex, -rw * 0.5, -rh * 0.5, rw, rh);
+        ctx.restore();
+      }
+    }
+
+    // 5. Rising glowing embers
+    for (let e = 0; e < (big ? 12 : 8); e++) {
+      const ep = ((time * 1.8 + e * 0.17) % 1);
+      const ex = Math.sin(time * 6 + e * 2.3) * coneW * (0.28 + ep * 0.35);
+      const ey = -ep * coneH * 1.05;
+      const er = (big ? 4.2 : 3.2) * (1 - ep * 0.6);
+      ctx.globalAlpha = Math.sin(ep * Math.PI) * 0.9;
+      ctx.fillStyle = e % 2 === 0 ? '#fef08a' : '#fb923c';
+      ctx.beginPath();
+      ctx.arc(ex, ey, er, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.restore();
+  }
+
+  _drawLayeredWindVortex(ctx, wPx, hPx, time) {
+    // Clean transparent Unity wind rings (`tra_0231_0` + `win_0314` + `wind_swirl1` — NO opaque box mask!)
+    const ringTex = this.assets.getImage('assets/fx_textures/wm_wind_ring.webp') || this.assets.getImage('assets/fx_textures/wind_swirl1.webp');
+    const swirlTex = this.assets.getImage('assets/fx_textures/wm_wind_swirl.webp') || this.assets.getImage('assets/fx_textures/wind_swirl2.webp');
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 4; i++) {
+      const phase = ((time * 2.2 + i * 0.25) % 1);
+      const ry = -hPx * (0.12 + phase * 0.72);
+      const rw = wPx * (0.48 + phase * 0.42 + Math.sin(time * 14 + i) * 0.06);
+      const rh = hPx * 0.18;
+      const tex = i % 2 === 0 ? ringTex : swirlTex;
+      if (tex) {
+        ctx.save();
+        ctx.globalAlpha = Math.sin(phase * Math.PI) * 0.65;
+        ctx.translate(0, ry);
+        if (i % 2 === 1) ctx.scale(-1, 1);
+        ctx.drawImage(tex, -rw * 0.5, -rh * 0.5, rw, rh);
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+  }
+
+  _drawPureVfx(pv, cam, ppuScreen, time, dt = 0, rng = null) {
+    const ctx = this.ctx;
+    const pos = this.worldToScreen(pv.x, pv.y + pv.zOffset, cam);
+    const progress = Math.min(1, pv.elapsed / Math.max(0.05, pv.duration));
+    const fade = progress > 0.72 ? (1 - progress) / 0.28 : 1.0;
+
+    // 0. PRIORITY: Genuine Exported Unity Multi-Layer Pure VFX!
+    if (pv.unitySceneKey) {
+      const uScene = this.assets.unityVfxScenes?.[pv.unitySceneKey];
+      const uPs = this.assets.unityParticles?.[pv.unitySceneKey];
+      if (uPs && dt > 0) {
+        const emKey = `pv_${pv.kind}_${pv.unitySceneKey}`;
+        this._activeEmitterKeys.add(emKey);
+        this.particleRunner.emitForClip(emKey, uPs, pv.elapsed, dt, pv.x, pv.y + pv.zOffset, pv.facing, rng);
+      }
+      if (uScene) {
+        const isLoop = pv.unitySceneKey === 'armor:霸体' || pv.unitySceneKey === 'tb_pure:飞雷神标记';
+        drawUnityScene(ctx, this.assets, uScene, pv.elapsed, pv.x, pv.y + pv.zOffset, pv.facing, cam, this._w2sBound, ppuScreen, {
+          scaleX: pv.scaleX,
+          scaleY: pv.scaleY,
+          alpha: fade,
+          loop: isLoop,
+        });
+        return;
+      }
+    }
+
+    // Ground fire craters (一技能火坑 / 一技能火坑大 — matching live_game_cap.webp!)
+    if (pv.kind === 'fire_pit' || pv.kind === 'fire_pit_big') {
+      const crater = this.assets.getImage('assets/fx_textures/fire_crater.webp');
+      const wPx = (pv.kind === 'fire_pit_big' ? 11.5 : 7.5) * ppuScreen * pv.scaleX;
+      const hPx = (pv.kind === 'fire_pit_big' ? 3.8 : 2.5) * ppuScreen * pv.scaleY;
+      ctx.save();
+      ctx.translate(pos.sx, pos.sy);
+      ctx.globalAlpha = fade * 0.92;
+      if (crater) {
+        ctx.drawImage(crater, -wPx * 0.5, -hPx * 0.5, wPx, hPx);
+      }
+      // Glowing lava core
+      ctx.globalCompositeOperation = 'lighter';
+      const g = ctx.createRadialGradient(0, 0, 8, 0, 0, wPx * 0.45);
+      g.addColorStop(0, pv.color || 'rgba(251, 146, 60, 0.75)');
+      g.addColorStop(0.6, pv.color || 'rgba(220, 38, 38, 0.4)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, wPx * 0.48, hPx * 0.46, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    // Wind field (一技能风场)
+    if (pv.kind === 'wind_field') {
+      ctx.save();
+      ctx.translate(pos.sx, pos.sy);
+      ctx.globalAlpha = fade * 0.48;
+      this._drawLayeredWindVortex(ctx, 8.8 * ppuScreen * pv.scaleX, 5.6 * ppuScreen * pv.scaleY, time);
+      ctx.restore();
+      return;
+    }
+
+    // Substitution log decoy at old spot
+    if (pv.logDecoy && progress < 0.85) {
+      ctx.save();
+      ctx.translate(pos.sx, pos.sy - 14);
+      ctx.rotate(progress * 0.9 * pv.facing);
+      ctx.fillStyle = '#92400e';
+      ctx.strokeStyle = '#451a03';
+      ctx.lineWidth = 3;
+      ctx.fillRect(-16, -26, 32, 46);
+      ctx.strokeRect(-16, -26, 32, 46);
+      ctx.restore();
+    }
+
+    // Sprite atlas Pure VFX
+    const resolved = this._getFrameFromAtlas(pv.atlasId, pv.animKey, pv.elapsed, false);
+    if (resolved) {
+      const { image, rect, ppu } = resolved;
+      const pxScale = (ppuScreen / ppu) * 1.1;
+      const dw = rect.w * pxScale * pv.scaleX;
+      const dh = rect.h * pxScale * pv.scaleY;
+      const ax = (rect.px ?? rect.ax ?? rect.w * 0.5) * pxScale * pv.scaleX;
+      const ay = (rect.py ?? rect.ay ?? rect.h) * pxScale * pv.scaleY;
+      ctx.save();
+      ctx.translate(Math.round(pos.sx), Math.round(pos.sy));
+      if (pv.rotation) ctx.rotate(pv.rotation);
+      if (pv.facing < 0) ctx.scale(-1, 1);
+      ctx.globalAlpha = fade;
+      ctx.drawImage(image, rect.x, rect.y, rect.w, rect.h, -ax, -ay, dw, dh);
+      ctx.restore();
+    }
+  }
+
+  _drawRain(dt, W, H) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(186, 230, 253, 0.24)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (const d of this.rainDrops) {
+      d.y += d.spd * dt;
+      d.x -= d.spd * 0.22 * dt;
+      if (d.y > H) {
+        d.y = -20;
+        d.x = (d.x + W + 240) % (W + 240);
+      }
+      ctx.moveTo(d.x, d.y);
+      ctx.lineTo(d.x - d.len * 0.22, d.y + d.len);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawDebugBoxes(world, cam, ppuScreen) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.font = 'bold 11px monospace';
+
+    // Character hurtboxes + ground collider + protection readout
+    for (const ch of world.characters) {
+      if (ch.isDead) continue;
+      const base = this.worldToScreen(ch.baseX, ch.baseY, cam);
+      const gw = ch.colliderW * ppuScreen;
+      const gh = ch.colliderH * ppuScreen;
+      ctx.strokeStyle = ch.isInvuln ? '#38bdf8' : '#22c55e';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(base.sx - gw * 0.5, base.sy - gh * 0.5, gw, gh);
+
+      // Vertical body column
+      const bodyH = (ch.hitState === '浮空' || ch.hitState === '躺地' ? ch.bodyHeights[1] : ch.bodyHeights[0]) * ppuScreen;
+      const bodyBot = this.worldToScreen(ch.baseX, ch.bodyY, cam).sy;
+      ctx.strokeStyle = 'rgba(34, 197, 94, 0.55)';
+      ctx.strokeRect(base.sx - gw * 0.4, bodyBot - bodyH, gw * 0.8, bodyH);
+
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText(
+        `${ch.hitState}/${ch.attackState} Z:${ch.airHeight.toFixed(1)} P:Lv${ch.airProtLevel}(-${Math.round(ch.protDr * 100)}%) Armor:${ch.armorLevel}`,
+        base.sx - 75,
+        bodyBot - bodyH - 6,
+      );
+    }
+
+    // Active attack / grab hitboxes
+    for (const hb of world.hitboxes) {
+      const p = this.worldToScreen(hb.x, hb.y, cam);
+      const w = hb.w * ppuScreen;
+      const h = hb.h * ppuScreen;
+      ctx.fillStyle = hb.kind === 'grab' ? 'rgba(168, 85, 247, 0.26)' : 'rgba(239, 68, 68, 0.26)';
+      ctx.strokeStyle = hb.kind === 'grab' ? '#c084fc' : '#f87171';
+      ctx.lineWidth = 2;
+      ctx.fillRect(p.sx - w * 0.5, p.sy - h * 0.5, w, h);
+      ctx.strokeRect(p.sx - w * 0.5, p.sy - h * 0.5, w, h);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(`${hb.label} ${hb.dmg} [${hb.airMin}-${hb.airMax}]`, p.sx - w * 0.45, p.sy - h * 0.5 - 4);
+    }
+    ctx.restore();
+  }
+
+  _drawDamageTexts(world, cam) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.textAlign = 'center';
+    for (const d of world.damageTexts) {
+      const p = this.worldToScreen(d.x, d.y, cam);
+      const progress = d.elapsed / d.duration;
+      const alpha = progress > 0.65 ? (1 - progress) / 0.35 : 1;
+      const pop = progress < 0.14 ? 0.7 + (progress / 0.14) * 0.45 : 1.0;
+      ctx.save();
+      ctx.translate(p.sx, p.sy);
+      ctx.scale(pop, pop);
+      ctx.globalAlpha = alpha;
+      ctx.font = d.isCrit ? '900 italic 30px "Microsoft YaHei", sans-serif' : '800 22px "Microsoft YaHei", sans-serif';
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = '#111827';
+      const txt = d.isCrit ? `暴击 ${d.dmg}` : `${d.dmg}`;
+      ctx.strokeText(txt, 0, 0);
+      ctx.fillStyle = d.isCrit ? '#fde047' : '#ffffff';
+      ctx.fillText(txt, 0, 0);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  _drawPostOverlays(world, W, H) {
+    const ctx = this.ctx;
+
+    // Radial blur speedlines burst
+    if (world.camera.radialBlurTimer > 0) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+      ctx.lineWidth = 2;
+      const cx = W * 0.5;
+      const cy = H * 0.5;
+      for (let i = 0; i < 24; i++) {
+        const ang = (i / 24) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(ang) * 260, cy + Math.sin(ang) * 160);
+        ctx.lineTo(cx + Math.cos(ang) * 760, cy + Math.sin(ang) * 460);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Screen flash
+    if (world.screenFlash.timer > 0) {
+      ctx.save();
+      ctx.fillStyle = world.screenFlash.color;
+      ctx.globalAlpha = world.screenFlash.alpha * (world.screenFlash.timer / Math.max(0.01, world.screenFlash.maxTimer));
+      ctx.fillRect(0, 0, W, H);
+      ctx.restore();
+    }
+
+    // Ult Cut-in Banner
+    if (world.ultBanner) {
+      const b = world.ultBanner;
+      const t = b.elapsed / b.duration;
+      const slide = t < 0.15 ? t / 0.15 : t > 0.8 ? (1 - t) / 0.2 : 1;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, slide);
+      const barH = 148;
+      const barY = H * 0.5 - barH * 0.5;
+      const grad = ctx.createLinearGradient(0, barY, W, barY);
+      grad.addColorStop(0, 'rgba(127, 29, 29, 0.94)');
+      grad.addColorStop(0.5, 'rgba(220, 38, 38, 0.86)');
+      grad.addColorStop(1, 'rgba(15, 23, 42, 0.92)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, barY, W, barH);
+      ctx.fillStyle = '#fde047';
+      ctx.fillRect(0, barY, W, 4);
+      ctx.fillRect(0, barY + barH - 4, W, 4);
+
+      const cutin = this.assets.getImage(b.cutin);
+      if (cutin) {
+        const ch = barH * 1.15;
+        const cw = (cutin.width / cutin.height) * ch;
+        const x = b.team === '己方' ? 90 * slide : W - cw - 90 * slide;
+        ctx.drawImage(cutin, x, barY - 12, cw, ch);
+      }
+
+      ctx.textAlign = 'center';
+      ctx.font = '900 italic 44px "Microsoft YaHei", sans-serif';
+      ctx.lineWidth = 7;
+      ctx.strokeStyle = '#111827';
+      ctx.strokeText(b.name, W * 0.5, barY + 86);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText(b.name, W * 0.5, barY + 86);
+      ctx.restore();
+    }
+
+    // Subtitles (e.g. "结束了！", "飞雷神印记！")
+    if (world.subtitles.length > 0 && !world.ultFinisher) {
+      const sub = world.subtitles[world.subtitles.length - 1];
+      const rem = sub.duration - sub.elapsed;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, rem * 3);
+      ctx.textAlign = 'center';
+      ctx.font = '900 italic 26px "Microsoft YaHei", sans-serif';
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = '#09090b';
+      ctx.strokeText(sub.text, W * 0.5, 165);
+      ctx.fillStyle = '#fde047';
+      ctx.fillText(sub.text, W * 0.5, 165);
+      ctx.restore();
+    }
+
+    // Round Intro 1-second Countdown & Authentic Unity 「开始战斗」 Banner (`开始战斗.webp`)!
+    if (world.roundIntro) {
+      this._drawRoundIntro(world.roundIntro, W, H);
+    }
+
+    // Authentic Unity 「胜负已分」 KO Banner (`胜负已分.webp`)!
+    if (world.koBanner && !world.ultFinisher) {
+      this._drawKoBanner(world.koBanner, W, H);
+    }
+
+    // Full-screen Authentic 「奥义终结」 Finisher Animation (`显示奥义图` + Low-HP Mirror Shatter!)
+    if (world.ultFinisher && !world.ultFinisher.done) {
+      this._drawUltFinisher(world.ultFinisher, W, H);
+    }
+  }
+
+  _drawRoundIntro(intro, W, H) {
+    const ctx = this.ctx;
+    ctx.save();
+    if (intro.phase === 'countdown') {
+      const rem = Math.max(0, intro.timer);
+      const frac = rem / Math.max(0.01, intro.duration);
+      const cx = W * 0.5;
+      const cy = H * 0.44;
+
+      // Subtle dark spotlight strip across center
+      const grad = ctx.createLinearGradient(0, cy - 88, 0, cy + 88);
+      grad.addColorStop(0, 'rgba(6, 10, 22, 0)');
+      grad.addColorStop(0.25, 'rgba(6, 10, 22, 0.62)');
+      grad.addColorStop(0.75, 'rgba(6, 10, 22, 0.62)');
+      grad.addColorStop(1, 'rgba(6, 10, 22, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, cy - 88, W, 176);
+
+      // Round label ("第 X 回合 · 准备")
+      ctx.textAlign = 'center';
+      ctx.font = '900 italic 30px "Microsoft YaHei", sans-serif';
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = '#09090b';
+      const rTxt = `第 ${intro.round} 回合 · 战斗准备`;
+      ctx.strokeText(rTxt, cx, cy - 58);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText(rTxt, cx, cy - 58);
+
+      // Golden animated 1.0s countdown ring
+      const rad = 52;
+      ctx.beginPath();
+      ctx.arc(cx, cy + 16, rad, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(cx, cy + 16, rad, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * frac);
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = '#facc15';
+      ctx.shadowColor = '#f59e0b';
+      ctx.shadowBlur = 16;
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+
+      // Countdown digit (`1`) + precise sub-second readout
+      const pop = 1 + (1 - frac) * 0.14;
+      ctx.save();
+      ctx.translate(cx, cy + 28);
+      ctx.scale(pop, pop);
+      ctx.font = '900 italic 54px "Microsoft YaHei", sans-serif';
+      ctx.lineWidth = 7;
+      ctx.strokeStyle = '#7c2d12';
+      ctx.strokeText('1', 0, 0);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText('1', 0, 0);
+      ctx.restore();
+
+      ctx.font = '700 14px "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = '#fde68a';
+      ctx.fillText(`${rem.toFixed(1)}s`, cx, cy + 56);
+    } else if (intro.phase === 'fight') {
+      const t = intro.fightElapsed;
+      const dur = intro.fightDuration || 1.35;
+      // Match Unity `开始战斗.anim`: dramatic slam-in from large scale -> 1.0 over 0.24s, hold, fade out!
+      const slamT = Math.min(1, t / 0.24);
+      const scale = slamT < 1 ? 3.2 - 2.2 * (1 - Math.pow(1 - slamT, 3)) : 1.0;
+      const alpha = t < 0.12 ? t / 0.12 : t > dur - 0.3 ? Math.max(0, (dur - t) / 0.3) : 1.0;
+
+      ctx.globalAlpha = alpha;
+      const cx = W * 0.5;
+      const cy = H * 0.42;
+      const img = this.assets.getImage('assets/ui/banner_battle_start.webp');
+      if (img) {
+        const dw = img.width * 1.45 * scale;
+        const dh = img.height * 1.45 * scale;
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(img, cx - dw * 0.5, cy - dh * 0.5, dw, dh);
+      } else {
+        ctx.textAlign = 'center';
+        ctx.font = '900 italic 72px "Microsoft YaHei", sans-serif';
+        ctx.lineWidth = 9;
+        ctx.strokeStyle = '#7f1d1d';
+        ctx.strokeText('战斗开始！', cx, cy + 24);
+        ctx.fillStyle = '#fde047';
+        ctx.fillText('战斗开始！', cx, cy + 24);
+      }
+    }
+    ctx.restore();
+  }
+
+  _drawKoBanner(ko, W, H) {
+    const ctx = this.ctx;
+    const t = ko.elapsed;
+    const dur = ko.duration || 1.6;
+    const slamT = Math.min(1, t / 0.22);
+    const scale = slamT < 1 ? 2.4 - 1.4 * slamT : 1.0;
+    const alpha = t > dur - 0.28 ? Math.max(0, (dur - t) / 0.28) : 1.0;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    const cx = W * 0.5;
+    const cy = H * 0.42;
+    const img = this.assets.getImage('assets/ui/banner_ko.webp');
+    if (img) {
+      const dw = img.width * 1.35 * scale;
+      const dh = img.height * 1.35 * scale;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(img, cx - dw * 0.5, cy - dh * 0.5, dw, dh);
+    } else {
+      ctx.textAlign = 'center';
+      ctx.font = '900 italic 68px "Microsoft YaHei", sans-serif';
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = '#09090b';
+      ctx.strokeText(ko.text || '胜负已分', cx, cy + 20);
+      ctx.fillStyle = '#ef4444';
+      ctx.fillText(ko.text || '胜负已分', cx, cy + 20);
+    }
+    ctx.restore();
+  }
+
+  _drawUltFinisher(fin, W, H) {
+    const ctx = this.ctx;
+    const t = fin.elapsed;
+    const dur = fin.duration || 3.9;
+    const fadeOut = t > dur - 0.35 ? Math.max(0, (dur - t) / 0.35) : 1.0;
+
+    ctx.save();
+    ctx.globalAlpha = fadeOut;
+
+    // 1. Deep dark cinematic backdrop
+    ctx.fillStyle = 'rgba(4, 6, 14, 0.92)';
+    ctx.fillRect(0, 0, W, H);
+
+    // 2. Character HD 奥义图 with dramatic slam-in + shake (`奥义图晃动` / `奥义图破碎`)
+    const art = this.assets.getImage(fin.artPath);
+    const slam = t < 0.22 ? 1.38 - (t / 0.22) * 0.38 : 1.0 + Math.sin(t * 1.8) * 0.015;
+    const shakeMag = t < 0.45 ? (1 - t / 0.45) * 16 : 0;
+    const sx = (Math.sin(t * 75) * shakeMag);
+    const sy = (Math.cos(t * 62) * shakeMag);
+
+    if (art) {
+      const scale = Math.max(W / art.width, (H * 0.82) / art.height) * slam;
+      const dw = art.width * scale;
+      const dh = art.height * scale;
+      ctx.save();
+      ctx.translate(W * 0.5 + sx, H * 0.48 + sy);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(art, -dw * 0.5, -dh * 0.5, dw, dh);
+      ctx.restore();
+    }
+
+    // 3. Low-HP (<=20%) Authentic Mirror Glass Shatter (`奥义图破碎`)!
+    if (fin.isLowHp) {
+      ctx.save();
+      const cx = W * 0.5;
+      const cy = H * 0.46;
+      const crackGrow = Math.min(1, t / 0.32);
+      ctx.strokeStyle = 'rgba(224, 242, 254, 0.9)';
+      ctx.shadowColor = '#38bdf8';
+      ctx.shadowBlur = 10;
+      ctx.lineWidth = 2.6;
+      const rays = 14;
+      for (let i = 0; i < rays; i++) {
+        const ang = (i / rays) * Math.PI * 2 + 0.17 * (i % 3);
+        const len = (240 + (i % 4) * 120) * crackGrow;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(ang) * len * 0.48 + (i % 2 ? 18 : -16), cy + Math.sin(ang) * len * 0.48);
+        ctx.lineTo(cx + Math.cos(ang) * len, cy + Math.sin(ang) * len);
+        ctx.stroke();
+      }
+      // Drifting glowing glass shards
+      ctx.fillStyle = 'rgba(224, 242, 254, 0.28)';
+      for (let s = 0; s < 16; s++) {
+        const ang = (s / 16) * Math.PI * 2 + 0.4;
+        const dist = 70 + t * (95 + (s % 5) * 35);
+        const px = cx + Math.cos(ang) * dist;
+        const py = cy + Math.sin(ang) * dist * 0.65 + t * t * 28;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(t * (s % 2 ? 2.6 : -2.2) + s);
+        ctx.beginPath();
+        ctx.moveTo(-14, -8);
+        ctx.lineTo(18, -2);
+        ctx.lineTo(4, 15);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    // 4. Dramatic top & bottom anime letterbox bars
+    const barH = 82;
+    ctx.fillStyle = 'rgba(6, 9, 18, 0.94)';
+    ctx.fillRect(0, 0, W, barH);
+    ctx.fillRect(0, H - barH - 26, W, barH + 26);
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(0, barH, W, 3);
+    ctx.fillRect(0, H - barH - 26, W, 3);
+
+    // 5. Authentic 13-frame Unity 「终结」 calligraphy emblem (`common:ult_finisher_emblem`)!
+    const embScene = this.assets.unityVfxScenes?.['common:ult_finisher_emblem'];
+    if (embScene) {
+      const dummyCam = { x: 0, y: 0, orthoSize: 8.0, shakeY: 0 };
+      drawUnityScene(ctx, this.assets, embScene, t, -9.8, 4.4, 1, dummyCam, this._w2sBound, 45, {
+        scaleX: 0.72,
+        scaleY: 0.72,
+      });
+    }
+
+    // Badge header ("奥义终结" + Killer name + Low-HP shatter tag)
+    ctx.textAlign = 'left';
+    ctx.font = '900 italic 34px "Microsoft YaHei", sans-serif';
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#7f1d1d';
+    const titleStr = fin.isLowHp ? '奥义终结 · 绝境破碎！' : '奥义终结';
+    ctx.strokeText(titleStr, 36, 52);
+    ctx.fillStyle = '#fde047';
+    ctx.fillText(titleStr, 36, 52);
+
+    ctx.textAlign = 'right';
+    ctx.font = '800 22px "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText(`${fin.killerName}  (+1 查克拉)`, W - 36, 50);
+
+    // 6. Iconic Finisher Quote at bottom bar!
+    ctx.textAlign = 'center';
+    ctx.font = '900 italic 28px "Microsoft YaHei", sans-serif';
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#09090b';
+    ctx.strokeText(`「${fin.quote}」`, W * 0.5, H - 56);
+    ctx.fillStyle = '#fef9c3';
+    ctx.fillText(`「${fin.quote}」`, W * 0.5, H - 56);
+
+    if (t >= 0.85) {
+      ctx.font = '700 13px "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = 'rgba(203, 213, 225, 0.8)';
+      ctx.fillText('按 空格 / 攻击键 跳过', W * 0.5, H - 18);
+    }
+
+    // Initial white impact flash fade
+    if (t < 0.28) {
+      ctx.fillStyle = '#ffffff';
+      ctx.globalAlpha = (1 - t / 0.28) * 0.85;
+      ctx.fillRect(0, 0, W, H);
+    }
+    ctx.restore();
+  }
+}
+
+
+  /* ===== src/online.js ===== */
+// The host polls both sides and sends an ordered stream of fixed-step inputs.
+// Only the host consumes key buffers. The guest renders its own simulation.
+const NET_KEYS = ['up','down','left','right', ...COMBAT_ACTIONS];
+const maskOf = obj => NET_KEYS.reduce((v,k,i) => obj[k] ? v | (1<<i) : v, 0);
+const fromMask = n => Object.fromEntries(NET_KEYS.map((k,i) => [k, !!(n & (1<<i))]));
+function packInput(p) {
+  return [maskOf({...p.held, ...p}), maskOf(p.justPressed), maskOf(p.buffered),
+    p.dirBufferX, p.dirJustPressedX, p.slidePair];
+}
+function unpackInput([held, pressed, buffered, dirBufferX, dirJustPressedX, slidePair]) {
+  const keys = fromMask(held);
+  return {...keys, held:keys, justPressed:fromMask(pressed), buffered:fromMask(buffered),
+    dirBufferX, dirJustPressedX, slidePair, consume(){}, consumeDirBuffer(){}};
+}
+
+// A preview never modifies the confirmed game, plays audio or settles a KO.
+// Keep references between fighters, attacks and effects intact, but share static data.
+function cloneBattle(value, seen = new Map()) {
+  if (!value || typeof value !== 'object') return value;
+  if (seen.has(value)) return seen.get(value);
+  const out = value instanceof Set ? new Set() : Array.isArray(value) ? [] :
+    Object.create(Object.getPrototypeOf(value));
+  seen.set(value,out);
+  if (value instanceof Set) {
+    for (const item of value) out.add(cloneBattle(item,seen));
+  } else {
+    for (const key of Object.keys(value)) {
+      out[key] = ['timelines','timeline','kit','config'].includes(key)
+        ? value[key] : cloneBattle(value[key],seen);
+    }
+  }
+  return out;
+}
+
+function battleDigest(game) {
+  const w = game.world, m = game.match;
+  const quant = n => Math.round(n * 1000);
+  const fighter = p => [p.charId,p.hp,quant(p.baseX),quant(p.baseY),quant(p.airHeight),
+    p.facing,p.ultPoints,p.attackState,p.hitState,quant(p.animTime),p.summonUsedCount,
+    ...Object.values(p.cd).map(quant)];
+  return JSON.stringify([m.round,m.p1Idx,m.p2Idx,m.matchOver,m.pendingWinnerSlot,
+    quant(w.roundTimer),w.isFighting,w.rng.state(),w.hitboxes.length,w.effects.length,
+    fighter(game.p1),fighter(game.p2)]);
+}
+
+// Compact the ordered series of presses separately from the final held state.
+// A down/up pair between animation frames must still make it to the host.
+function applyRemoteKeys(input,held,events) {
+  if (!Number.isInteger(held) || held < 0 || held >= 1<<NET_KEYS.length ||
+      !Array.isArray(events) || events.length>64 ||
+      events.some(i=>!Number.isInteger(i) || !NET_KEYS[i])) throw Error('invalid keys');
+  for (const index of events) input._recordPress('p2',NET_KEYS[index]);
+  const down = input.virtualHeld.p2;
+  NET_KEYS.forEach((key,i) => {
+    if (held & (1<<i)) down.add(key);
+    else down.delete(key);
+  });
+}
+
+function checkFrame(frame) {
+  return Array.isArray(frame) && frame.length===6 &&
+    frame.slice(0,3).every(n=>Number.isInteger(n) && n>=0 && n<(1<<NET_KEYS.length)) &&
+    [-1,0,1].includes(frame[3]) && [-1,0,1].includes(frame[4]) &&
+    (frame[5]===null || (typeof frame[5]==='string' && frame[5].length<40));
+}
+
+class OnlineDuel {
+  constructor(game) {
+    this.game = game;
+    this.dialog = $('netDialog');
+    this.events=[];
+    game.input.onReset = () => { this.events.length=0; };
+    game.input.onLocalPress = action => {
+      if (!this.guest || !this.connected || this.recovering || game.screen!=='battle') return;
+      const index=NET_KEYS.indexOf(action);
+      if (index>=0 && this.events.length<64) this.events.push(index);
+    };
+    $('netInvite').onclick = async () => {
+      const url = new URL(location.href);
+      url.search='';
+      url.hash='room='+$('netCode').value;
+      try {
+        await navigator.clipboard.writeText(url.href);
+        $('netStatus').textContent='邀请链接已复制，发给好友即可。';
+      } catch { $('netStatus').textContent=url.href; }
+    };
+    const invite=location.hash.match(/^#room=([a-f0-9]{8})$/i);
+    if (invite) {
+      $('netCode').value=invite[1];
+      $('netStatus').textContent='好友邀请已填入，点击加入房间。';
+      this.dialog.showModal();
+    }
+
+    $('netOpen').onclick = () => {
+      game.assets.unlockAudio();
+      $('netStatus').textContent = '由 PeerJS 建立连接，请保持页面在前台。';
+      this.dialog.showModal();
+    };
+    $('netOne').onclick = () => this.connect('1v1_pvp');
+    $('netThree').onclick = () => this.connect('3v3_pvp');
+    $('netJoin').onclick = () => {
+      if ($('netCode').readOnly) { $('netCode').select(); return; }
+      this.connect(null);
+    };
+    $('netClose').onclick = () => this.leave();
+    $('netJoin').addEventListener('pointerdown',()=>game.assets.unlockAudio());
+    this.dialog.oncancel = () => this.leave();
+    $('netExit').onclick = () => game.goTitle();
+    $('selectScreen').addEventListener('click', e => {
+      if (this.connected && this.conn?.open && e.composedPath().some(el => this.cols.includes(el)) && !this.locked) this.share();
+    });
+    window.addEventListener('pagehide', () => { if (this.peer) game.goTitle(); });
+  }
+  leave() {
+    const peer = this.peer;
+    const notify = this.conn?.open;
+    if (notify) this.conn.send(['bye']);
+    this.remoteId=null;
+    this.recovering=false;
+    this.pending=[];
+    this.history=[];
+    $('netInvite').hidden=true;
+    $('btnResultRematch').disabled=false;
+    $('btnResultRematch').textContent='再来一局';
+    this.peer = this.conn = null;
+    this.game.input.remoteP2 = false;
+    this.events.length=0;
+    this.connected = this.guest = this.locked = this.otherReady = false;
+    this.previous = 0;
+    clearTimeout(this.retryTimer);
+    clearInterval(this.watch);
+    if (notify) setTimeout(()=>peer.destroy(),180);
+    else peer?.destroy();
+    $('netCode').readOnly = false;
+    $('netJoin').textContent = '加入房间';
+    this.dialog.close();
+    document.body.classList.remove('netplay');
+    document.querySelectorAll('.select-col').forEach(el => el.inert = false);
+    $('btnStartDuel').disabled = false;
+    $('btnStartDuel').textContent = '进入决斗场！';
+    $('netInfo').textContent = '全角色 · 全通灵开放';
+  }
+  fail(reason) {
+    this.game.goTitle();
+    $('netStatus').textContent = reason;
+    this.dialog.showModal();
+  }
+  connect(mode,attempt=0) {
+    const code = mode ? crypto.getRandomValues(new Uint32Array(1))[0].toString(16).padStart(8,'0')
+                      : $('netCode').value.trim().toLowerCase();
+    if (!/^[a-f0-9]{8}$/.test(code)) {
+      $('netStatus').textContent = '请输入 8 位房间码。';
+      return;
+    }
+    this.leave();
+    this.dialog.showModal();
+    $('netStatus').textContent = '正在连接…';
+    $('netCode').value = mode ? '' : code;
+    $('netCode').readOnly = !!mode;
+    $('netJoin').textContent = mode ? '选中房间码' : '加入房间';
+    this.guest = !mode;
+    const id = 'duel-v2-' + code;
+    const peer = this.peer = new Peer(mode ? id : 'guest-' + crypto.getRandomValues(new Uint32Array(3)).join('-'));
+    const fail = msg => { if (this.peer === peer) this.fail(msg); };
+    const bind = c => {
+      if (this.conn || peer !== this.peer || (this.remoteId && c.peer !== this.remoteId)) {
+        c.close(); return;
+      }
+      this.conn = c;
+      const lost = () => {
+        if (peer !== this.peer || this.conn !== c) return;
+        this.conn = null;
+        if (!this.connected || this.game.screen !== 'battle') return fail('好友已离开或连接中断。');
+        this.recovering = true;
+        this.game.input.clearAll();
+        this.status('连接中断 · 正在重连',true);
+        if (this.guest) this.retryAt = Date.now()+700;
+      };
+      c.on('close', lost);
+      c.on('error', lost);
+      c.on('open', () => {
+        if (peer !== this.peer || this.conn !== c) return;
+        this.remoteId = c.peer;
+        if (this.recovering) {
+          if (this.guest) c.send(['resume',this.frame]);
+          return;
+        }
+        this.last = Date.now();
+        if (mode) {
+          c.send(['mode',mode]);
+          this.select(mode);
+        }
+      });
+      c.on('data', data => {
+        if (peer !== this.peer || this.conn !== c) return;
+        this.last = Date.now();
+        try { this.receive(data); } catch (err) {
+          console.warn('联机数据错误',err);
+          fail('双方版本或数据不一致，请重新建房。');
+        }
+      });
+    };
+    const dial = () => bind(peer.connect(id,{reliable:true,serialization:'json'}));
+    peer.on('connection', c => mode ? bind(c) : c.close());
+    peer.on('disconnected',()=>{
+      if (peer===this.peer && this.connected && !peer.destroyed) {
+        setTimeout(()=>{if(peer===this.peer && peer.disconnected && !peer.destroyed) peer.reconnect()},1500);
+      }
+    });
+    peer.on('error', e => {
+      if (peer !== this.peer) return;
+      if (!this.connected && !this.conn && attempt<2 &&
+          ['network','server-error','socket-error','socket-closed'].includes(e.type)) {
+        clearInterval(this.watch);
+        clearTimeout(this.retryTimer);
+        $('netStatus').textContent='信令连接中断，正在重试（'+(attempt+1)+'/2）';
+        this.retryTimer=setTimeout(()=>{
+          if (peer===this.peer && !this.connected) this.connect(mode,attempt+1);
+        },1200*(attempt+1));
+        return;
+      }
+      if (this.recovering && e.type==='peer-unavailable') {
+        if (!this.conn?.open) {
+          const stale=this.conn;
+          this.conn=null;
+          stale?.close();
+          this.retryAt=Date.now()+1200;
+        }
+        return;
+      }
+      if (this.connected && this.conn?.open) return;
+      fail(e.type === 'peer-unavailable' ? '房间不存在或已关闭。' : '连接失败，请检查网络后重试。');
+    });
+    peer.on('open', () => {
+      if (this.peer !== peer) return;
+      if (!mode) dial();
+      else {
+        $('netStatus').textContent = '房间码 ' + code.toUpperCase() + ' · 等待好友加入';
+        $('netCode').value = code.toUpperCase();
+        $('netInvite').hidden = location.protocol !== 'https:';
+      }
+    });
+    this.last = Date.now();
+    this.watch = setInterval(() => {
+      const age = Date.now()-this.last;
+      if (age > (this.connected ? 20000 : mode ? 300000 : 25000))
+        return fail('连接超时，请重新建房或更换网络。');
+      if (!this.connected) return;
+      if (this.recovering) {
+        if (this.guest && !this.conn && Date.now()>=this.retryAt && !peer.disconnected) dial();
+        return;
+      }
+      if (this.conn?.open) this.conn.send(['ping',performance.now()]);
+      if (age>1800) this.status('网络波动 · 等待好友',true);
+    },1000);
+  }
+  select(mode) {
+    if (!['1v1_pvp','3v3_pvp'].includes(mode)) throw Error();
+    this.connected = true;
+    this.status('已连接');
+    this.game.input.remoteP2 = true;
+    this.dialog.close();
+    document.body.classList.add('netplay');
+    this.game.goSelect(mode);
+    this.cols = [...document.querySelectorAll('.select-col')];
+    this.cols[this.guest ? 0 : 1].inert = true;
+    $('btnStartDuel').textContent = '准备就绪';
+    this.share();
+    this.label();
+  }
+  label() {
+    $('netInfo').textContent = this.game.mode.slice(0,3) + (this.guest ? ' · 你是 2P（右）' : ' · 你是 1P（左）') +
+      (this.otherReady ? ' · 对方已准备' : ' · 对方选人中');
+    $('p2ColTitle').textContent = '2P 出战阵容';
+  }
+  share() {
+    const s = this.game.selection, side = this.guest ? 'p2' : 'p1';
+    this.conn.send(['pick',s[side+'Squad'],s[side+'ScrollKey'],s[side+'SummonQueue']]);
+    this.label();
+  }
+  ready() {
+    this.share();
+    this.locked = true;
+    this.cols[this.guest ? 1 : 0].inert = true;
+    $('btnStartDuel').disabled = true;
+    $('btnStartDuel').textContent = '等待开战…';
+    this.conn.send(['ready']);
+    this.begin();
+  }
+  begin() {
+    if (!this.guest && this.locked && this.otherReady && this.game.screen === 'select') {
+      this.conn.send(['start']);
+      this.start();
+    }
+  }
+  status(text,warn=false) {
+    $('netStats').textContent = text;
+    $('netStats').classList.toggle('warn',warn);
+  }
+  start() {
+    this.frame = this.seq = this.ack = this.previous = 0;
+    this.lastHeld=this.lastKeys=0;
+    this.history = [];
+    this.pending = [];
+    this.lastPair = null;
+    this.wantsAgain = this.otherAgain = false;
+    $('btnResultRematch').disabled = false;
+    $('btnResultRematch').textContent = '再来一局';
+    this.game.startMatch();
+  }
+  rematch() {
+    if (!this.conn?.open || this.recovering || !this.game.match.matchOver) return;
+    this.wantsAgain = true;
+    $('btnResultRematch').disabled = true;
+    $('btnResultRematch').textContent = '等待好友确认';
+    this.conn.send(['again']);
+    this.tryAgain();
+  }
+  tryAgain() {
+    if (!this.guest && this.wantsAgain && this.otherAgain) {
+      this.conn.send(['restart']);
+      this.start();
+    }
+  }
+  receive([op,a,b,c,d,e]) {
+    const g = this.game;
+    if (op === 'bye') return this.fail('好友已离开房间。');
+    if (op === 'mode' && this.guest && !this.connected) return this.select(a);
+    if (!this.connected) return;
+    if (op==='resume' && !this.guest && this.recovering) {
+      if (!Number.isInteger(a) || a>this.frame || a<this.frame-this.history.length)
+        return this.fail('缺失帧过多，请重新建房。');
+      for (const message of this.history) if (message[1]>a) this.conn.send(message);
+      this.conn.send(['resumed',this.frame,battleDigest(g)]);
+      this.recovering=false;
+      this.status('已恢复连接');
+      return;
+    }
+    if (op==='resumed' && this.guest && this.recovering) {
+      if (this.frame!==a || b!==battleDigest(g)) return this.fail('恢复校验失败，请重新建房。');
+      this.recovering=false;
+      this.previous=-1;
+      this.pending=[];
+      this.status('已恢复连接');
+      return;
+    }
+    if (op==='ping' && Number.isFinite(a)) return this.conn.send(['pong',a]);
+    if (op==='pong' && Number.isFinite(a)) {
+      const rtt = Math.round(performance.now()-a);
+      this.status((this.guest?'2P':'1P')+' · '+rtt+' ms',rtt>120);
+      return;
+    }
+    if (g.screen === 'select') {
+      if (op === 'pick' && !this.otherReady) {
+        const r = g.rosterData, side = this.guest ? 'p1' : 'p2';
+        const valid = (list,rows,key) => Array.isArray(list) && list.length===3 &&
+          new Set(list).size===3 && list.every(v=>rows.some(row=>row[key]===v));
+        if (!valid(a,r.characters,'id') || !valid(c,r.summons,'key') || !r.scrolls.some(x=>x.key===b)) throw Error();
+        Object.assign(g.selection,{[side+'Squad']:a,[side+'ScrollKey']:b,[side+'SummonQueue']:c,[side+'SummonKey']:c[0]});
+        g.ui._renderSelectScreen(g);
+        this.label();
+      }
+      if (op === 'ready') { this.otherReady = true; this.label(); this.begin(); }
+      if (op === 'start' && this.guest && this.locked && this.otherReady) this.start();
+      return;
+    }
+    if (op==='again' && g.match.matchOver) {
+      this.otherAgain=true;
+      if (!this.wantsAgain) $('btnResultRematch').textContent='好友邀你再战';
+      this.tryAgain();
+      return;
+    }
+    if (op==='restart' && this.guest && g.match.matchOver && this.wantsAgain && this.otherAgain)
+      return this.start();
+    if (op==='keys' && !this.guest && Number.isSafeInteger(a) && a>this.ack) {
+      applyRemoteKeys(g.input,b,c);
+      this.ack=a;
+      this.lastKeys=performance.now();
+    }
+    if (op==='step' && this.guest && !g.match.matchOver) {
+      if (a!==this.frame+1 || !Number.isInteger(b) || b<this.ack || b>this.seq) throw Error('frame gap');
+      if (c!==null && (!checkFrame(c) || !checkFrame(d))) throw Error('invalid step');
+      const pair = c===null ? this.lastPair : [c,d];
+      if (!pair) throw Error('missing frame');
+      this.frame=a;
+      this.ack=b;
+      this.lastPair=pair;
+      while (this.pending.length && this.pending[0].seq<=b) this.pending.shift();
+      g._fixedStep(WORLD.FIXED_DT,pair.map(unpackInput));
+      if (e && e!==battleDigest(g)) this.fail('双方状态不同步，请重新建房。');
+    }
+  }
+  signature() {
+    const g = this.game;
+    return JSON.stringify([g.match.round,g.p1.hp,g.p2.hp,Math.round(g.p1.baseX*100),Math.round(g.p2.baseX*100)]);
+  }
+  sendControls() {
+    if (this.recovering || !this.conn?.open || this.game.match.matchOver) return;
+    const p = this.game.input.pollPlayer('p1');
+    const packet = packInput(p), held = packet[0], now = performance.now();
+    if (held!==this.previous || this.events.length || (held && now-this.lastHeld>180)) {
+      this.lastHeld=now;
+      this.conn.send(['keys',++this.seq,held,this.events.splice(0)]);
+      this.previous=held;
+    }
+    if (this.seq>this.ack) {
+      this.pending.push({seq:this.seq,packet,time:now});
+      if (this.pending.length>8) this.pending.shift();
+    }
+  }
+  preview() {
+    const w=this.game.world;
+    if (!this.pending.length || !w.isFighting || this.recovering || !this.lastPair ||
+        this.game.match.matchOver || this.game.match.roundEndingTimer>0) return w;
+    // Rebase a short prediction window on every confirmed frame. Never commit
+    // guessed damage, timers, sound or results to the live world.
+    // Effect event handlers can capture live fighter references. Avoid
+    // executing those callbacks speculatively, even on a cloned effect.
+    if (w.effects.length || w.hitboxes.length || w.battleTimeStop) return w;
+    const sim=cloneBattle(w);
+    sim.rng=createRng(w.rng.state());
+    sim.playSfxCb=()=>{};
+    sim.onDeathCb=null;
+    const idle=unpackInput([this.lastPair[0][0],0,0,0,0,null]);
+    const now=performance.now();
+    let lastTime=-Infinity;
+    for (const sample of this.pending) {
+      if (now-sample.time>100) continue;
+      if (sample.time-lastTime<14 && !sample.packet[1] && !sample.packet[4]) continue;
+      lastTime=sample.time;
+      sim.step(WORLD.FIXED_DT,{p1:idle,p2:unpackInput(sample.packet)});
+    }
+    return sim;
+  }
+  hostTick() {
+    const g = this.game;
+    if (g.match.matchOver || this.recovering || !this.conn?.open || Date.now()-this.last>1800) return;
+    if (performance.now()-this.lastKeys>600) g.input.virtualHeld.p2.clear();
+    if (this.conn.dataChannel?.bufferedAmount>65536) return;
+    const inputs = ['p1','p2'].map(side=>g.input.pollPlayer(side));
+    const pair = inputs.map(packInput);
+    const same=this.lastPair && pair.every((row,i)=>row.every((v,j)=>v===this.lastPair[i][j]));
+    this.lastPair=pair;
+    g._fixedStep(WORLD.FIXED_DT, inputs);
+    ++this.frame;
+    const digest=this.frame%60===0 || g.match.matchOver ? battleDigest(g) : null;
+    const msg=['step',this.frame,this.ack,same?null:pair[0],same?null:pair[1],digest];
+    this.history.push(msg);
+    if (this.history.length>300) this.history.shift();
+    this.conn.send(msg);
+  }
+}
+
+
+  /* ===== src/ui.js ===== */
+/* src/ui.js */
+
+/**
+ * 《HTML火影1.0》UI 管理器
+ * 支持 PC 键鼠与触控轮盘双布局、无 <input> UGC 合规设置面板与多点触控摇杆。
+ */
+
+const $ = (id) => document.getElementById(id);
+
+function getRankInfoUi(score) {
+  const s = Math.max(0, Math.min(4000, Math.round(Number(score) || 0)));
+  if (s >= 3900) return { score: s, title: '传说超影' };
+  if (s >= 3500) return { score: s, title: '无双影' };
+  if (s >= 2900) return { score: s, title: '绝影' };
+  if (s >= 2400) return { score: s, title: '超影' };
+  if (s >= 2000) return { score: s, title: '影级' };
+  return { score: s, title: '暗部' };
+}
+
+class UIManager {
+  constructor({ rosterData, assets, input }) {
+    this.rosterData = rosterData;
+    this.assets = assets;
+    this.input = input;
+    this.game = null;
+  }
+
+  attachGame(game) {
+    this.game = game;
+    this._bindTitle();
+    this._bindSelect();
+    this._bindBattleControls();
+    this._bindModals();
+    this._bindOrientationLock();
+    this._bindJoystick();
+    this.applyHudMode(game.settings.gameplay.hudMode || 'pc');
+  }
+
+  pushError(msg) {
+    const b = $('assetErrorBanner');
+    const t = $('assetErrorText');
+    if (b && t) {
+      b.classList.remove('hidden');
+      t.textContent = msg;
+    }
+  }
+
+  setLoadingProgress(done, total) {
+    const el = $('loadingStatus');
+    if (!el) return;
+    if (done >= total) {
+      el.textContent = `资源就绪 (${this.assets.stats.imagesLoaded} 图 · ${this.assets.stats.audioLoaded} 音频)`;
+    } else {
+      el.textContent = `正在加载资源 ${Math.round((done / Math.max(1, total)) * 100)}%...`;
+    }
+  }
+
+  showScreen(screen, game) {
+    $('titleScreen').classList.toggle('hidden', screen !== 'title');
+    $('selectScreen').classList.toggle('hidden', screen !== 'select');
+    $('battleHud').classList.toggle('hidden', screen !== 'battle');
+    $('pauseOverlay').classList.add('hidden');
+    $('resultOverlay').classList.add('hidden');
+    if (screen === 'title') {
+      const r = getRankInfoUi(game.ranked?.score ?? 2400);
+      if ($('titleRankedBadge')) $('titleRankedBadge').textContent = `${r.title} · ${r.score}分`;
+    }
+    if (screen === 'select') this._renderSelectScreen(game);
+    if (screen === 'battle') {
+      $('trainingDock').classList.toggle('hidden', game.mode !== 'training');
+      this.syncKeyHints(game);
+    }
+  }
+
+  applyHudMode(mode) {
+    const hud = $('battleHud');
+    if (!hud) return;
+    const isMobile = mode === 'mobile';
+    hud.classList.toggle('hud-pc', !isMobile);
+    hud.classList.toggle('hud-mobile', isMobile);
+    const btn = $('btnToggleHudMode');
+    if (btn) btn.textContent = isMobile ? '触控轮盘' : 'PC键鼠';
+  }
+
+  setPauseVisible(visible) {
+    $('pauseOverlay').classList.toggle('hidden', !visible);
+  }
+
+
+  // ==================== BINDINGS ====================
+  _bindTitle() {
+    $('btnTitleRanked')?.addEventListener('click', () => {
+      this.assets.unlockAudio();
+      this.game.goSelect('ranked');
+    });
+    $('btnTitleTrain')?.addEventListener('click', () => {
+      this.assets.unlockAudio();
+      this.game.stageId = 'konoha';
+      this.game.startMatch('training');
+    });
+    $('btnTitle3v3')?.addEventListener('click', () => {
+      this.assets.unlockAudio();
+      this.game.goSelect('3v3_ai');
+    });
+    $('btnTitle1v1')?.addEventListener('click', () => {
+      this.assets.unlockAudio();
+      this.game.goSelect('1v1_ai');
+    });
+    $('btnTitleSettings')?.addEventListener('click', () => {
+      this.assets.unlockAudio();
+      this._openSettings();
+    });
+  }
+
+  _bindSelect() {
+    document.querySelectorAll('[data-mode-btn]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.game.mode = btn.dataset.modeBtn;
+        this._renderSelectScreen(this.game);
+      });
+    });
+    $('selectAiDiff')?.addEventListener('change', (e) => {
+      this.game.setAiDifficulty(Number(e.target.value));
+    });
+    $('btnSelectBack')?.addEventListener('click', () => this.game.goTitle());
+    $('btnStartDuel')?.addEventListener('click', () => this.game.online.connected ? this.game.online.ready() : this.game.startMatch());
+  }
+
+  _bindBattleControls() {
+    $('btnPause')?.addEventListener('click', () => this.game.togglePause());
+    $('gameCanvas')?.addEventListener('pointerdown', () => {
+      this.assets.unlockAudio();
+      if (this.game?.world?.ultFinisher && this.game.world.ultFinisher.elapsed >= 0.85) {
+        this.game.world.skipUltFinisher();
+        if (this.game.match.roundEndingTimer > 0.1) this.game.match.roundEndingTimer = 0.08;
+      }
+    });
+    $('btnToggleHudMode')?.addEventListener('click', () => {
+      this._userToggledHud = true;
+      const next = this.game.settings.gameplay.hudMode === 'mobile' ? 'pc' : 'mobile';
+      this.game.setHudMode(next);
+    });
+    $('btnQuickHitbox')?.addEventListener('click', () => {
+      this.game.settings.gameplay.showHitboxes = !this.game.settings.gameplay.showHitboxes;
+      this.game.saveSettings();
+      this.syncQuickButtons(this.game);
+    });
+    $('btnQuickMute')?.addEventListener('click', () => {
+      this.game.settings.audio.muted = !this.game.settings.audio.muted;
+      this.assets.updateAudioSettings(this.game.settings.audio);
+      this.game.saveSettings();
+      this.syncQuickButtons(this.game);
+    });
+
+    // 演练模式控制栏
+    $('btnTrainSavePos')?.addEventListener('click', () => this.game.trainingSavePositions());
+    $('btnTrainHeal')?.addEventListener('click', () => this.game.trainingHealAndResetCd());
+    $('btnTrainResetPos')?.addEventListener('click', () => this.game.trainingResetPositions());
+    $('btnTrainInfFire')?.addEventListener('click', () => this.game.trainingToggleInfiniteFire());
+    $('btnTrainToggleAi')?.addEventListener('click', () => this.game.trainingToggleAi());
+    $('btnTrainNoProt')?.addEventListener('click', () => this.game.trainingToggleNoProt());
+
+    // Multi-touch safe virtual action buttons + slide-to-combo
+    const activeActionPointers = new Map(); // pointerId -> actionName
+    document.querySelectorAll('[data-vaction]').forEach((btn) => {
+      const act = btn.dataset.vaction;
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        this.assets.unlockAudio();
+        activeActionPointers.set(e.pointerId, act);
+        this.input.pressVirtual('p1', act);
+      });
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      if (!activeActionPointers.has(e.pointerId)) return;
+      const prevAct = activeActionPointers.get(e.pointerId);
+      const el = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('[data-vaction]');
+      const nextAct = el?.dataset?.vaction;
+      if (nextAct && nextAct !== prevAct) {
+        this.input.releaseVirtual('p1', prevAct);
+        activeActionPointers.set(e.pointerId, nextAct);
+        this.input.pressVirtual('p1', nextAct);
+      }
+    });
+
+    const releasePointer = (e) => {
+      if (!activeActionPointers.has(e.pointerId)) return;
+      const act = activeActionPointers.get(e.pointerId);
+      activeActionPointers.delete(e.pointerId);
+      this.input.releaseVirtual('p1', act);
+    };
+    window.addEventListener('pointerup', releasePointer);
+    window.addEventListener('pointercancel', releasePointer);
+  }
+
+  _bindOrientationLock() {
+    const updateOrientationMode = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const isPortrait = h > w;
+      const shortSide = Math.min(w, h);
+      const isTouch = (navigator.maxTouchPoints || 0) > 0;
+      const isMobileCompact = isPortrait || shortSide <= 560 || (isTouch && shortSide <= 760);
+      document.body.classList.toggle('force-landscape', isPortrait);
+      document.body.classList.toggle('mobile-compact', isMobileCompact);
+      if (isMobileCompact && this.game && this.game.settings?.gameplay?.hudMode !== 'mobile' && !this._userToggledHud) {
+        this.applyHudMode('mobile');
+      }
+    };
+    this.updateOrientationMode = updateOrientationMode;
+    updateOrientationMode();
+    window.addEventListener('resize', updateOrientationMode);
+    window.addEventListener('orientationchange', () => setTimeout(updateOrientationMode, 80));
+
+    // Attempt native landscape lock on first mobile user gesture (silently falls back to CSS 90deg lock)
+    const tryNativeLock = () => {
+      if ((navigator.maxTouchPoints || 0) > 0 || window.innerHeight > window.innerWidth) {
+        try {
+          if (screen.orientation && typeof screen.orientation.lock === 'function') {
+            screen.orientation.lock('landscape').catch(() => {});
+          }
+        } catch {}
+      }
+    };
+    window.addEventListener('pointerdown', tryNativeLock, { once: true, passive: true });
+  }
+
+  _bindJoystick() {
+    const joy = $('virtualJoystick');
+    const knob = $('joystickKnob');
+    if (!joy || !knob) return;
+    let activeId = null;
+
+    const update = (clientX, clientY) => {
+      const rect = joy.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const maxR = Math.max(24, Math.min(rect.width, rect.height) * 0.36);
+      const sx = clientX - cx;
+      const sy = clientY - cy;
+      const rotated = document.body.classList.contains('force-landscape');
+      let dx = rotated ? sy : sx;
+      let dy = rotated ? -sx : sy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxR) {
+        dx = (dx / dist) * maxR;
+        dy = (dy / dist) * maxR;
+      }
+      knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+      this.input.setJoystickVector(dx / maxR, dy / maxR, true);
+    };
+
+    const reset = () => {
+      activeId = null;
+      knob.style.transform = 'translate(-50%, -50%)';
+      this.input.setJoystickVector(0, 0, false);
+    };
+
+    joy.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.assets.unlockAudio();
+      activeId = e.pointerId;
+      try { joy.setPointerCapture(e.pointerId); } catch {}
+      update(e.clientX, e.clientY);
+    });
+    joy.addEventListener('pointermove', (e) => {
+      if (activeId === e.pointerId) {
+        e.preventDefault();
+        update(e.clientX, e.clientY);
+      }
+    });
+    joy.addEventListener('pointerup', (e) => { if (activeId === e.pointerId) reset(); });
+    joy.addEventListener('pointercancel', (e) => { if (activeId === e.pointerId) reset(); });
+  }
+
+  _bindModals() {
+    // Pause
+    $('btnResume')?.addEventListener('click', () => this.game.togglePause());
+    $('btnPauseRestart')?.addEventListener('click', () => this.game.startMatch());
+    $('btnPauseSelect')?.addEventListener('click', () => this.game.goSelect());
+    $('btnPauseSettings')?.addEventListener('click', () => this._openSettings());
+    $('btnPauseTitle')?.addEventListener('click', () => this.game.goTitle());
+
+    // Result
+    $('btnResultTitle')?.addEventListener('click', () => this.game.goTitle());
+    $('btnResultSelect')?.addEventListener('click', () => this.game.goSelect());
+    $('btnResultRematch')?.addEventListener('click', () => this.game.online.connected ? this.game.online.rematch() : this.game.startMatch());
+
+    // Settings tabs
+    $('btnCloseSettings')?.addEventListener('click', () => {
+      this.input.cancelRemap();
+      $('settingsModal').classList.add('hidden');
+    });
+    document.querySelectorAll('[data-settings-tab]').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const name = tab.dataset.settingsTab;
+        document.querySelectorAll('[data-settings-tab]').forEach((t) => t.classList.toggle('active', t === tab));
+        document.querySelectorAll('[data-settings-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.settingsPanel !== name));
+      });
+    });
+
+    // UGC-safe volume steppers (no <input>!)
+    document.querySelectorAll('[data-vol-step]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.volKey;
+        const delta = Number(btn.dataset.volStep);
+        const cur = Number(this.game.settings.audio[key] ?? 0.8);
+        const next = Math.round(Math.max(0, Math.min(1, cur + delta)) * 20) / 20;
+        this.game.settings.audio[key] = next;
+        this.assets.updateAudioSettings(this.game.settings.audio);
+        this.game.saveSettings();
+        this._syncSettingsDisplay();
+      });
+    });
+
+    $('btnToggleMuted')?.addEventListener('click', () => {
+      this.game.settings.audio.muted = !this.game.settings.audio.muted;
+      this.assets.updateAudioSettings(this.game.settings.audio);
+      this.game.saveSettings();
+      this._syncSettingsDisplay();
+      this.syncQuickButtons(this.game);
+    });
+
+    $('btnTestSfx')?.addEventListener('click', () => {
+      this.assets.unlockAudio();
+      this.assets.playAudio('assets/audio/sfx_sub.mp3', 'sfx');
+    });
+    $('btnFullscreen')?.addEventListener('click', () => {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+      else document.exitFullscreen?.().catch(() => {});
+    });
+
+    // P2 keybind presets
+    $('btnP2Numpad')?.addEventListener('click', () => {
+      this.game.settings.keybinds.p2 = { ...this.game.defaultSettings.keybinds.p2 };
+      this.input.setKeybinds(this.game.settings.keybinds);
+      this.game.saveSettings();
+      this._renderKeybindGrid();
+    });
+    $('btnP2Laptop')?.addEventListener('click', () => {
+      this.game.settings.keybinds.p2 = {
+        up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight',
+        attack: 'Comma', skill1: 'Period', skill2: 'Slash', ultimate: 'Semicolon',
+        scroll: 'Quote', summon: 'BracketRight', sub: 'Enter', subAlt: 'ShiftRight', combo: 'Numpad7',
+      };
+      this.input.setKeybinds(this.game.settings.keybinds);
+      this.game.saveSettings();
+      this._renderKeybindGrid();
+    });
+
+    // Gameplay params (UGC-safe selects & chips)
+    $('selHudMode')?.addEventListener('change', (e) => this.game.setHudMode(e.target.value));
+    $('selAiDiff')?.addEventListener('change', (e) => this.game.setAiDifficulty(Number(e.target.value)));
+    document.querySelectorAll('[data-hp-mult]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.game.settings.gameplay.hpMultiplier = Number(btn.dataset.hpMult) || 1.0;
+        this.game.saveSettings();
+        this._syncSettingsDisplay();
+      });
+    });
+    $('btnToggleHitboxSet')?.addEventListener('click', () => {
+      this.game.settings.gameplay.showHitboxes = !this.game.settings.gameplay.showHitboxes;
+      this.game.saveSettings();
+      this._syncSettingsDisplay();
+      this.syncQuickButtons(this.game);
+    });
+    $('btnResetSettings')?.addEventListener('click', () => {
+      this.game.resetSettings();
+      this._openSettings();
+    });
+  }
+
+  // ==================== SELECT SCREEN RENDER ====================
+  _renderSelectScreen(game) {
+    document.querySelectorAll('[data-mode-btn]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.modeBtn === game.mode);
+    });
+    const isRanked = game.mode === 'ranked';
+    const rInfo = getRankInfoUi(game.ranked?.score ?? 2400);
+    if ($('selectAiDiff')) $('selectAiDiff').value = String(game.settings.gameplay.aiDifficulty ?? 4);
+    $('selectAiDiffWrap')?.classList.toggle('hidden', isRanked);
+    if ($('selectRankedBadge')) {
+      $('selectRankedBadge').classList.toggle('hidden', !isRanked);
+      $('selectRankedBadge').textContent = `排位段位：${rInfo.title} · ${rInfo.score}/4000 (胜+100 / 负-50)`;
+    }
+    $('p2SelectNormal')?.classList.toggle('hidden', isRanked);
+    $('p2RankedLocked')?.classList.toggle('hidden', !isRanked);
+    if ($('p2ColTitle')) $('p2ColTitle').textContent = isRanked ? '排位赛对手 (系统匹配)' : '2P / 电脑人机阵容';
+    if ($('p2ColTip')) $('p2ColTip').textContent = isRanked ? `${rInfo.title} ${rInfo.score}分 · 禁止选角/选秘卷/选通灵` : '纯反应控距拉扯 · 秘卷顶技 · 控资源';
+    if ($('p2RankedTierSub')) $('p2RankedTierSub').textContent = `当前段位：${rInfo.title} · ${rInfo.score} / 4000 分 (胜${game.ranked?.wins || 0} 负${game.ranked?.losses || 0})`;
+
+    const renderSquad = (gridId, descId, squadKey) => {
+      const grid = $(gridId);
+      const squad = game.selection[squadKey];
+      grid.innerHTML = '';
+      for (const ch of this.rosterData.characters) {
+        const order = squad.indexOf(ch.id);
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = `char-card ${order === 0 ? 'lead' : ''} `;
+        const badgeText = order === 0 ? '首发' : order > 0 ? `${order + 1}号` : '可选';
+        card.innerHTML = `<span class="char-order">${badgeText}</span><img src="${ch.portrait}" alt="${ch.shortName}"/><span>${ch.shortName}</span>`;
+        card.onclick = () => {
+          const rest = squad.filter((id) => id !== ch.id);
+          game.selection[squadKey] = [ch.id, ...rest];
+          if (squadKey === 'p1Squad' && ch.defaultScrollKey) game.selection.p1ScrollKey = ch.defaultScrollKey;
+          this._renderSelectScreen(game);
+        };
+        grid.appendChild(card);
+      }
+      const lead = this.rosterData.characters.find((c) => c.id === squad[0]);
+      $(descId).textContent = lead ? `${lead.name}：${lead.summary}` : '';
+    };
+
+    const renderMinis = (gridId, list, selField) => {
+      const grid = $(gridId);
+      grid.innerHTML = '';
+      for (const item of list) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `mini-card ${game.selection[selField] === item.key ? 'selected' : ''} `;
+        btn.innerHTML = `<img src="${item.icon}" alt="${item.name}"/><div><strong>${item.name}</strong><small>${`${item.cd}s`}</small></div>`;
+        btn.title = item.desc;
+        btn.onclick = () => {
+          game.selection[selField] = item.key;
+          this._renderSelectScreen(game);
+        };
+        grid.appendChild(btn);
+      }
+    };
+
+    renderSquad('p1CharGrid', 'p1LeadDesc', 'p1Squad');
+    renderSquad('p2CharGrid', 'p2LeadDesc', 'p2Squad');
+    renderMinis('p1ScrollGrid', this.rosterData.scrolls, 'p1ScrollKey');
+    renderMinis('p2ScrollGrid', this.rosterData.scrolls, 'p2ScrollKey');
+    const renderSummonQueue = (gridId, queueField, keyField) => {
+      const grid = $(gridId);
+      grid.innerHTML = '';
+      const queue = game.selection[queueField] || [];
+      for (const item of this.rosterData.summons) {
+        const orderIdx = queue.indexOf(item.key);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `mini-card ${orderIdx === 0 ? 'selected' : ''} `;
+        const orderBadge = orderIdx >= 0 ? `<span class="slot-order-badge">${orderIdx + 1}号</span>` : '';
+        btn.innerHTML = `${orderBadge}<img src="${item.icon}" alt="${item.name}"/><div><strong>${item.name}</strong><small>${`${item.cd}s · 第${orderIdx + 1}只`}</small></div>`;
+        btn.title = `${item.desc}（每局最多3次，不可重复选择同一通灵兽）`;
+        btn.onclick = () => {
+          // Promote clicked summon to slot #1 while keeping all slots strictly distinct!
+          const rest = queue.filter((k) => k !== item.key);
+          const nextQueue = [item.key, ...rest].slice(0, 3);
+          game.selection[queueField] = nextQueue;
+          game.selection[keyField] = nextQueue[0];
+          this._renderSelectScreen(game);
+        };
+        grid.appendChild(btn);
+      }
+    };
+
+    renderSummonQueue('p1SummonGrid', 'p1SummonQueue', 'p1SummonKey');
+    renderSummonQueue('p2SummonGrid', 'p2SummonQueue', 'p2SummonKey');
+  }
+
+  // ==================== BATTLE HUD SYNC ====================
+  syncBattleIcons(game) {
+    const p1 = game.p1;
+    const p2 = game.p2;
+    if (!p1 || !p2) return;
+
+    const findScroll = (k) => this.rosterData.scrolls.find((s) => s.key === k) || this.rosterData.scrolls[0];
+    const findSummon = (k) => this.rosterData.summons.find((s) => s.key === k) || this.rosterData.summons[0];
+
+    $('p1Portrait').src = p1.config.portrait;
+    $('p2Portrait').src = p2.config.portrait;
+    $('p1Name').textContent = p1.config.name;
+    $('p2Name').textContent = p2.config.name;
+
+    const p1Sc = findScroll(p1.scrollKey);
+    const p2Sc = findScroll(p2.scrollKey);
+    const p1Sm = findSummon(p1.summonKey);
+    const p2Sm = findSummon(p2.summonKey);
+
+    $('pcP1ScrollImg').src = p1.uiIcons.scroll || p1Sc.icon;
+    $('pcP1SummonImg').src = p1Sm.icon;
+    $('pcP1S1Img').src = p1.uiIcons.s1;
+    $('pcP1S2Img').src = p1.uiIcons.s2;
+    $('pcP1UltImg').src = p1.uiIcons.ult;
+
+    $('pcP2ScrollImg').src = p2.uiIcons.scroll || p2Sc.icon;
+    $('pcP2SummonImg').src = p2Sm.icon;
+    $('pcP2S1Img').src = p2.uiIcons.s1;
+    $('pcP2S2Img').src = p2.uiIcons.s2;
+    $('pcP2UltImg').src = p2.uiIcons.ult;
+
+    const local = game.online.guest ? p2 : p1;
+    $('wheelScrollImg').src = local.uiIcons.scroll || findScroll(local.scrollKey).icon;
+    $('wheelSummonImg').src = findSummon(local.summonKey).icon;
+    $('wheelS1Img').src = local.uiIcons.s1;
+    $('wheelS2Img').src = local.uiIcons.s2;
+    $('wheelUltImg').src = local.uiIcons.ult;
+
+    const is3v3 = game.mode === '3v3_ai' || game.mode === '3v3_pvp' || game.mode === 'ranked';
+    const p2Squad = game.mode === 'ranked' && game.match.rankedOpp ? game.match.rankedOpp.squad : game.selection.p2Squad;
+    const renderBench = (rowId, squad, curIdx) => {
+      const row = $(rowId);
+      row.innerHTML = '';
+      if (!is3v3) return;
+      squad.forEach((cid, i) => {
+        if (i === curIdx) return;
+        const c = this.rosterData.characters.find((x) => x.id === cid);
+        if (!c) return;
+        const div = document.createElement('div');
+        div.className = `bench-mini ${i < curIdx ? 'dead' : ''}`;
+        div.innerHTML = `<img src="${c.portrait}" alt="${c.shortName}"/>`;
+        row.appendChild(div);
+      });
+    };
+    renderBench('p1BenchRow', game.selection.p1Squad, game.match.p1Idx);
+    renderBench('p2BenchRow', p2Squad, game.match.p2Idx);
+  }
+
+  syncKeyHints(game) {
+    const k1 = game.settings.keybinds.p1;
+    const f = (c) => formatKeyCode(c);
+    $('pcKbSummon').textContent = f(k1.summon);
+    $('pcKbScroll').textContent = f(k1.scroll);
+    $('pcKbSub').textContent = f(k1.sub) === 'Space' ? 'Sp' : f(k1.sub);
+    $('pcKbS1').textContent = f(k1.skill1);
+    $('pcKbS2').textContent = f(k1.skill2);
+    $('pcKbUlt').textContent = f(k1.ultimate);
+
+    $('kbAttack').textContent = f(k1.attack);
+    $('kbS1').textContent = f(k1.skill1);
+    $('kbS2').textContent = f(k1.skill2);
+    $('kbUlt').textContent = f(k1.ultimate);
+    $('kbScroll').textContent = f(k1.scroll);
+    $('kbSummon').textContent = f(k1.summon);
+    $('kbSub').textContent = f(k1.sub);
+
+    $('battleKeyStrip').textContent =
+      `${game.online.guest ? '2P' : '1P'}: ${f(k1.up)}${f(k1.left)}${f(k1.down)}${f(k1.right)}移动 · ${f(k1.attack)}按住连A · ${f(k1.skill1)}一技能 · ${f(k1.skill2)}二技能 · ${f(k1.ultimate)}奥义 · ${f(k1.scroll)}秘卷 · ${f(k1.summon)}通灵 · ${f(k1.sub)}替身`;
+  }
+
+  syncQuickButtons(game) {
+    $('btnQuickHitbox')?.classList.toggle('active', Boolean(game.settings.gameplay.showHitboxes));
+    if ($('btnQuickMute')) $('btnQuickMute').textContent = game.settings.audio.muted ? '静音' : '音效开';
+    $('btnTrainInfFire')?.classList.toggle('active', Boolean(game.training.infiniteFire));
+    $('btnTrainToggleAi')?.classList.toggle('active', Boolean(game.training.aiActive));
+    $('btnTrainNoProt')?.classList.toggle('active', Boolean(game.training.noProt));
+  }
+
+  updateBattleHud(game) {
+    const { world, p1, p2 } = game;
+    if (!world || !p1 || !p2) return;
+
+    const inFinisher = Boolean(world.ultFinisher && !world.ultFinisher.done);
+    const hudEl = $('battleHud');
+    if (hudEl && game.screen === 'battle') {
+      hudEl.classList.toggle('hidden', inFinisher);
+    }
+    if (inFinisher) return;
+
+    if (game.mode === 'ranked') {
+      const r = getRankInfoUi(game.ranked?.score ?? 2400);
+      $('roundLabel').textContent = `排位 ${r.title}${r.score} · R${game.match.round}`;
+    } else {
+      $('roundLabel').textContent = game.mode === 'training' ? '演练模式' : `第 ${game.match.round} 回合`;
+    }
+    $('roundTimer').textContent = game.mode === 'training' ? '∞' : String(Math.ceil(world.roundTimer));
+
+    const updateSide = (ch, prefix) => {
+      const hpPct = (ch.hp / ch.maxHp) * 100;
+      const trailPct = (ch.hpTrail / ch.maxHp) * 100;
+      $(`${prefix}HpNum`).textContent = `${ch.hp}/${ch.maxHp}`;
+      const fill = $(`${prefix}HpFill`);
+      fill.style.width = `${hpPct}%`;
+      fill.classList.toggle('low', hpPct < 26);
+      $(`${prefix}HpTrail`).style.width = `${trailPct}%`;
+      $(`${prefix}EnergyFill`).style.width = `${(ch.energy / ch.maxEnergy) * 100}%`;
+
+      const orbs = $(`${prefix}EnergyRow`).children;
+      for (let i = 0; i < orbs.length; i++) {
+        orbs[i].classList.toggle('filled', i < ch.ultPoints);
+      }
+
+      const badge = $(`${prefix}ProtBadge`);
+      if (ch.airProtLevel >= 5) {
+        badge.textContent = `红保 -${Math.round(ch.protDr * 100)}%`;
+        badge.className = 'prot-badge red';
+      } else if (ch.airProtLevel >= 2) {
+        badge.textContent = ch.airProtLevel >= 3 ? `黄保 -${Math.round(ch.protDr * 100)}%` : '黄保';
+        badge.className = 'prot-badge';
+      } else {
+        badge.className = 'prot-badge hidden';
+      }
+
+      const tags = [];
+      if (ch.isShield) tags.push('防反护盾');
+      else if (ch.isSuperArmor) tags.push(`霸体 ${ch.superArmorTimer.toFixed(1)}s`);
+      if (ch.specialForm === '虚化') tags.push('神威虚化');
+      if (ch.kitState?.markTimer > 0) tags.push('飞雷神印记');
+      $(`${prefix}StatusTag`).textContent = tags.join(' · ');
+
+      const pcP = prefix === 'p1' ? 'pcP1' : 'pcP2';
+      if ($(`${pcP}S2Img`) && ch.uiIcons.s2 && !$(`${pcP}S2Img`).src.endsWith(ch.uiIcons.s2)) {
+        $(`${pcP}S2Img`).src = ch.uiIcons.s2;
+        if (prefix === (game.online.guest ? 'p2' : 'p1')) $('wheelS2Img').src = ch.uiIcons.s2;
+      }
+
+      const setCd = (elId, val, hideForYellow = false) => {
+        const el = $(elId);
+        if (!el) return;
+        if (val > 0.05 && !hideForYellow) {
+          el.classList.remove('hidden');
+          el.textContent = val >= 1 ? Math.ceil(val) : val.toFixed(1);
+        } else {
+          el.classList.add('hidden');
+        }
+      };
+
+      const CIRC = 125.66;
+      const setYellowRing = (ringId, txtId, ratio, secs) => {
+        const ring = $(ringId);
+        const btn = ring?.parentElement?.parentElement;
+        if (ring) {
+          const clamped = Math.max(0, Math.min(1, ratio || 0));
+          ring.style.strokeDashoffset = (CIRC * (1 - clamped)).toFixed(1);
+          btn?.classList.toggle('has-yellow', clamped > 0.01);
+        }
+        const txt = $(txtId);
+        if (txt) {
+          if (secs > 0.05) {
+            txt.classList.remove('hidden');
+            txt.textContent = `${secs.toFixed(1)}s`;
+          } else {
+            txt.classList.add('hidden');
+          }
+        }
+      };
+
+      const s1MultiActive = ch.s1Stage2Timer > 0 || ch.s1Stage3Timer > 0;
+      const s2MultiActive = ch.s2Stage2Timer > 0 || ch.s2Stage3Timer > 0;
+
+      setCd(`${pcP}CdS1`, ch.cd.s1, s1MultiActive);
+      setCd(`${pcP}CdS2`, ch.cd.s2, s2MultiActive);
+      setCd(`${pcP}CdSub`, ch.cd.sub);
+      setCd(`${pcP}CdScroll`, ch.cd.scroll);
+      setCd(`${pcP}CdSummon`, ch.cd.summon);
+      const smLeft = ch.summonUsesLeft ?? 0;
+      const smMeta = this.rosterData.summons.find((s) => s.key === ch.summonKey);
+      if (smMeta && $(`${pcP}SummonImg`) && !$(`${pcP}SummonImg`).src.endsWith(smMeta.icon)) {
+        $(`${pcP}SummonImg`).src = smMeta.icon;
+        if (prefix === (game.online.guest ? 'p2' : 'p1') && $('wheelSummonImg')) $('wheelSummonImg').src = smMeta.icon;
+      }
+      const cntEl = $(`${pcP}SummonCount`);
+      if (cntEl) {
+        cntEl.textContent = smLeft > 0 ? `x${smLeft}` : '0';
+        cntEl.classList.toggle('empty', smLeft <= 0);
+      }
+      $(`${pcP}SummonSlot`)?.classList.toggle('exhausted', smLeft <= 0);
+      if (prefix === (game.online.guest ? 'p2' : 'p1')) {
+        const wCnt = $('wheelSummonCount');
+        if (wCnt) {
+          wCnt.textContent = smLeft > 0 ? `x${smLeft}` : '0';
+          wCnt.classList.toggle('empty', smLeft <= 0);
+        }
+        $('wheelBtnSummon')?.classList.toggle('exhausted', smLeft <= 0);
+      }
+
+      $(`${pcP}YelS1`).style.width = `${Math.round(ch.yellowBars.s1 * 100)}%`;
+      $(`${pcP}YelS2`).style.width = `${Math.round(ch.yellowBars.s2 * 100)}%`;
+      setYellowRing(`${pcP}YelRingS1`, `${pcP}YelTxtS1`, ch.yellowBars.s1, ch.yellowSecs?.s1 || 0);
+      setYellowRing(`${pcP}YelRingS2`, `${pcP}YelTxtS2`, ch.yellowBars.s2, ch.yellowSecs?.s2 || 0);
+
+      if (prefix === (game.online.guest ? 'p2' : 'p1')) {
+        const ultBtn = $(pcP + 'UltImg').parentElement;
+        ultBtn.classList.toggle('ready', ch.ultPoints >= ch.ultUnlockPoints);
+
+        setCd('cdS1', ch.cd.s1, s1MultiActive);
+        setCd('cdS2', ch.cd.s2, s2MultiActive);
+        setCd('cdSub', ch.cd.sub);
+        setCd('cdScroll', ch.cd.scroll);
+        setCd('cdSummon', ch.cd.summon);
+        setYellowRing('wheelYelRingS1', 'wheelYelTxtS1', ch.yellowBars.s1, ch.yellowSecs?.s1 || 0);
+        setYellowRing('wheelYelRingS2', 'wheelYelTxtS2', ch.yellowBars.s2, ch.yellowSecs?.s2 || 0);
+        $('wheelUltWater').style.height = `${(ch.ultPoints / ch.maxUltPoints) * 100}%`;
+      }
+    };
+
+    updateSide(p1, 'p1');
+    updateSide(p2, 'p2');
+
+    for (const slot of ['p1', 'p2']) {
+      const c = world.combos[slot];
+      const el = $(`${slot}Combo`);
+      if (c.count >= 2) {
+        el.classList.remove('hidden');
+        el.textContent = `${c.count} HIT`;
+      } else {
+        el.classList.add('hidden');
+      }
+    }
+  }
+
+  // ==================== RESULT & SETTINGS ====================
+  showResult(game, winnerSlot, winChar) {
+    $('resultOverlay').classList.remove('hidden');
+    $('resultTitle').textContent = winnerSlot === 'p1' ? '1P 胜利！' : game.online.connected ? '2P 胜利！' : '2P / 人机 胜利！';
+    $('resultMeta').textContent = `总耗时 ${game.match.matchDuration.toFixed(1)}s · 共 ${game.match.round} 回合`;
+
+    const rBanner = $('resultRankedBanner');
+    if (rBanner) {
+      const rr = game.match.rankedResult;
+      if (game.mode === 'ranked' && rr) {
+        const sign = rr.rawDelta > 0 ? `+${rr.rawDelta}` : `${rr.rawDelta}`;
+        rBanner.textContent = `排位赛结算：${rr.oldScore} → ${rr.newScore} 分 (${sign}) · 当前段位【${rr.rankInfo.title}】`;
+        rBanner.className = `ranked-result-banner ${rr.rawDelta > 0 ? 'win' : 'loss'}`;
+      } else {
+        rBanner.className = 'ranked-result-banner hidden';
+      }
+    }
+
+    const splash = $('resultSplash');
+    if (winChar?.config?.finisherArt) {
+      splash.src = winChar.config.finisherArt;
+      splash.classList.remove('hidden');
+    } else {
+      splash.classList.add('hidden');
+    }
+
+    const s1 = game.match.p1TotalStats;
+    const s2 = game.match.p2TotalStats;
+    $('resultStatsBody').innerHTML = `
+      <tr><td>总造成伤害</td><td>${s1.damageDealt}</td><td>${s2.damageDealt}</td></tr>
+      <tr><td>总命中次数</td><td>${s1.hitsLanded}</td><td>${s2.hitsLanded}</td></tr>
+      <tr><td>最高连击</td><td>${s1.maxCombo} HIT</td><td>${s2.maxCombo} HIT</td></tr>
+      <tr><td>替身使用</td><td>${s1.subsUsed}</td><td>${s2.subsUsed}</td></tr>
+      <tr><td>奥义释放</td><td>${s1.ultsUsed}</td><td>${s2.ultsUsed}</td></tr>
+    `;
+  }
+
+  _syncSettingsDisplay() {
+    const s = this.game.settings;
+    if ($('valMaster')) $('valMaster').textContent = `${Math.round(s.audio.masterVolume * 100)}%`;
+    if ($('valBgm')) $('valBgm').textContent = `${Math.round(s.audio.bgmVolume * 100)}%`;
+    if ($('valSfx')) $('valSfx').textContent = `${Math.round(s.audio.sfxVolume * 100)}%`;
+    if ($('valVoice')) $('valVoice').textContent = `${Math.round(s.audio.voiceVolume * 100)}%`;
+    if ($('btnToggleMuted')) {
+      $('btnToggleMuted').textContent = s.audio.muted ? '已静音' : '开启中';
+      $('btnToggleMuted').classList.toggle('active', Boolean(s.audio.muted));
+    }
+    if ($('selHudMode')) $('selHudMode').value = s.gameplay.hudMode || 'pc';
+    if ($('selAiDiff')) $('selAiDiff').value = String(s.gameplay.aiDifficulty ?? 4);
+    document.querySelectorAll('[data-hp-mult]').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.hpMult) === Number(s.gameplay.hpMultiplier ?? 1));
+    });
+    if ($('btnToggleHitboxSet')) {
+      $('btnToggleHitboxSet').textContent = s.gameplay.showHitboxes ? '已开启' : '已关闭';
+      $('btnToggleHitboxSet').classList.toggle('active', Boolean(s.gameplay.showHitboxes));
+    }
+  }
+
+  _openSettings() {
+    $('settingsModal').classList.remove('hidden');
+    this._syncSettingsDisplay();
+    this._renderKeybindGrid();
+  }
+
+  _renderKeybindGrid() {
+    const grid = $('keybindGrid');
+    grid.innerHTML = '';
+    const kb = this.game.settings.keybinds;
+
+    for (const [act, label] of Object.entries(ACTION_LABELS)) {
+      if (act === 'subSkill' || act === 'combo') continue;
+      const row = document.createElement('div');
+      row.className = 'kb-row';
+      row.innerHTML = `<span>${label}</span>`;
+      for (const pl of ['p1', 'p2']) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'kb-btn';
+        btn.textContent = formatKeyCode(kb[pl][act]);
+        btn.onclick = async () => {
+          btn.classList.add('listening');
+          btn.textContent = '请按新键...';
+          const code = await this.input.startRemap(pl, act);
+          btn.classList.remove('listening');
+          if (code) {
+            this.game.settings.keybinds[pl][act] = code;
+            this.game.saveSettings();
+            this.syncKeyHints(this.game);
+          }
+          this._renderKeybindGrid();
+        };
+        row.appendChild(btn);
+      }
+      grid.appendChild(row);
+    }
+
+    const conflicts = this.input.getConflicts();
+    const banner = $('keyConflictBanner');
+    if (conflicts.length > 0) {
+      banner.classList.remove('hidden');
+      banner.textContent = `键位冲突警告：${conflicts.map((c) => `${formatKeyCode(c.code)} (${c.owners.map((o) => `${o.player.toUpperCase()}.${ACTION_LABELS[o.action]}`).join(' / ')})`).join('；')}`;
+    } else {
+      banner.classList.add('hidden');
+    }
+  }
+}
+
+
+  /* ===== src/game.js ===== */
+/* src/game.js */
+
+/**
+ * 《HTML火影1.0》主控引擎
+ * 驱动 60Hz 固定步长战斗模拟、3v3 / 1v1 / 演练模式、智能人机、手机端自适应布局。
+ */
+
+
+
+
+
+
+
+const KITS = {
+  white_mask: WhiteMaskKit,
+  edo_tobirama: EdoTobiramaKit,
+  taka_sasuke: TakaSasukeKit,
+};
+
+const STORAGE_KEY = 'html_naruto_v1_settings';
+const RANKED_STORAGE_KEY = 'html_naruto_v1_ranked';
+
+function getRankInfo(score) {
+  const s = Math.max(0, Math.min(4000, Math.round(Number(score) || 0)));
+  if (s >= 3900) return { score: s, title: '传说超影', color: '#f43f5e' };
+  if (s >= 3500) return { score: s, title: '无双影', color: '#f97316' };
+  if (s >= 2900) return { score: s, title: '绝影', color: '#eab308' };
+  if (s >= 2400) return { score: s, title: '超影', color: '#fde047' };
+  if (s >= 2000) return { score: s, title: '影级', color: '#38bdf8' };
+  return { score: s, title: '暗部', color: '#94a3b8' };
+}
+
+function detectMobileViewport() {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.innerWidth <= 920 ||
+    window.innerHeight <= 540 ||
+    'ontouchstart' in window ||
+    (navigator.maxTouchPoints || 0) > 0
+  );
+}
+
+class GameController {
+  constructor({ rosterData, defaultSettings, animTimelines, assets, input, renderer, ui }) {
+    this.rosterData = rosterData;
+    this.defaultSettings = JSON.parse(JSON.stringify(defaultSettings));
+    this.settings = this._loadSettings(defaultSettings);
+    this.animTimelines = animTimelines;
+    this.assets = assets;
+    this.input = input;
+    this.renderer = renderer;
+    this.ui = ui;
+
+    this.screen = 'title'; // 'title' | 'select' | 'battle'
+    this.paused = false;
+    this.mode = 'training'; // 'training' | '3v3_ai' | '3v3_pvp' | '1v1_ai' | '1v1_pvp'
+    this.stageId = 'konoha';
+
+    // 默认 1P 仅使用鹰佐（解锁后可切换白面具/死二与熊猫）
+    this.ranked = this._loadRanked();
+    this.selection = {
+      p1Squad: ['taka_sasuke', 'white_mask', 'edo_tobirama'],
+      p2Squad: ['edo_tobirama', 'white_mask', 'taka_sasuke'],
+      p1ScrollKey: '霸体',
+      p2ScrollKey: '散',
+      p1SummonKey: '熊猫',
+      p2SummonKey: '贝壳',
+      p1SummonQueue: ['熊猫', '大象', '贝壳'],
+      p2SummonQueue: ['贝壳', '熊猫', '大象'],
+      enhanceMode: '暂无',
+    };
+
+    // Match state
+    this.world = null;
+    this.p1 = null;
+    this.p2 = null;
+    this.aiP2 = new AIController(this.settings.gameplay.aiDifficulty ?? 4);
+    const rankedOpp = this.mode === 'ranked' ? this._generateRankedOpponent() : null;
+    if (this.mode === 'ranked') {
+      this.aiP2.setRankedScore(this.ranked.score);
+    } else {
+      this.aiP2.setDifficulty(this.settings.gameplay.aiDifficulty ?? 4);
+    }
+
+    this.match = {
+      round: 1,
+      p1Idx: 0,
+      p2Idx: 0,
+      p1SummonUsed: 0,
+      p2SummonUsed: 0,
+      rankedOpp,
+      rankedResult: null,
+      p1TotalStats: { damageDealt: 0, hitsLanded: 0, maxCombo: 0, subsUsed: 0, ultsUsed: 0 },
+      p2TotalStats: { damageDealt: 0, hitsLanded: 0, maxCombo: 0, subsUsed: 0, ultsUsed: 0 },
+      matchOver: false,
+      roundEndingTimer: 0,
+      pendingWinnerSlot: null,
+      matchDuration: 0,
+    };
+
+    // Training mode state (演练模式)
+    this.training = {
+      dummyMode: 'stand', // 'stand' | 'walk_y' | 'sub_counter' | 'ai'
+      infiniteFire: false,
+      noProt: false,
+      noCrit: false,
+      aiActive: false,
+      savedP1Pos: null,
+      savedP2Pos: null,
+    };
+
+    this._raf = null;
+    this._lastTs = 0;
+    this._accum = 0;
+
+    // Sync settings to subsystems
+    this.assets.updateAudioSettings(this.settings.audio);
+    this.input.setKeybinds(this.settings.keybinds);
+    this.renderer.settings = this.settings;
+
+    this.input.setHandler('anyGesture', () => this.assets.unlockAudio());
+    this.input.setHandler('pause', () => {
+      if (this.screen === 'battle' && !this.match.matchOver) {
+        this.togglePause();
+      }
+    });
+    this.input.setHandler('toggleHitboxes', () => {
+      this.settings.gameplay.showHitboxes = !this.settings.gameplay.showHitboxes;
+      this.saveSettings();
+      this.ui.syncQuickButtons(this);
+    });
+
+  }
+
+  _loadRanked() {
+    try {
+      const raw = localStorage.getItem(RANKED_STORAGE_KEY);
+      if (!raw) return { score: 2400, wins: 0, losses: 0, streak: 0 };
+      const p = JSON.parse(raw);
+      return {
+        score: Math.max(0, Math.min(4000, Number.isFinite(Number(p.score)) ? Number(p.score) : 2400)),
+        wins: Math.max(0, Number(p.wins) || 0),
+        losses: Math.max(0, Number(p.losses) || 0),
+        streak: Number(p.streak) || 0,
+      };
+    } catch {
+      return { score: 2400, wins: 0, losses: 0, streak: 0 };
+    }
+  }
+
+  saveRanked() {
+    try {
+      localStorage.setItem(RANKED_STORAGE_KEY, JSON.stringify(this.ranked));
+    } catch {
+      // ignore
+    }
+  }
+
+  _normalizeDistinctSummons(queue) {
+    const allowed = ['熊猫', '大象', '贝壳'];
+    const out = [];
+    for (const k of queue || []) {
+      if (allowed.includes(k) && !out.includes(k)) out.push(k);
+    }
+    for (const k of allowed) {
+      if (!out.includes(k)) out.push(k);
+    }
+    return out.slice(0, Math.min(3, allowed.length));
+  }
+
+  _generateRankedOpponent() {
+    // Shuffled 3-ninja squad (player cannot choose!)
+    const chars = ['white_mask', 'edo_tobirama', 'taka_sasuke'];
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    // AI IS allowed to use duplicate summons (max 3 uses per match!)
+    const pool = this.ranked.score >= 2900
+      ? ['熊猫', '熊猫', '大象', '大象', '贝壳']
+      : ['熊猫', '大象', '贝壳', '熊猫'];
+    const aiSummons = [
+      pool[Math.floor(Math.random() * pool.length)],
+      pool[Math.floor(Math.random() * pool.length)],
+      pool[Math.floor(Math.random() * pool.length)],
+    ];
+    // Per-character scrolls: White Mask ALWAYS fixed to 宇智波反弹 ('反')!
+    const nonWmScrolls = this.ranked.score >= 2900 ? ['霸体', '散', '霸体', '散', '八连臭火'] : ['霸体', '散', '八连臭火'];
+    const aiScrolls = chars.map((cid) =>
+      cid === 'white_mask' ? '反' : nonWmScrolls[Math.floor(Math.random() * nonWmScrolls.length)]
+    );
+    return { squad: chars, summonQueue: aiSummons, scrolls: aiScrolls };
+  }
+
+  normalizeSelection() {
+    this.selection.p1SummonQueue = this._normalizeDistinctSummons(this.selection.p1SummonQueue);
+    this.selection.p1SummonKey = this.selection.p1SummonQueue[0];
+    this.selection.p2SummonQueue = this._normalizeDistinctSummons(this.selection.p2SummonQueue);
+    this.selection.p2SummonKey = this.selection.p2SummonQueue[0];
+
+  }
+
+  _loadSettings(defaults) {
+    const autoHud = detectMobileViewport() ? 'mobile' : 'pc';
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) {
+        const fresh = JSON.parse(JSON.stringify(defaults));
+        fresh.gameplay.hudMode = autoHud;
+        return fresh;
+      }
+      const parsed = JSON.parse(raw);
+      return {
+        ...defaults,
+        audio: { ...defaults.audio, ...(parsed.audio || {}) },
+        gameplay: {
+          ...defaults.gameplay,
+          ...(parsed.gameplay || {}),
+          hudMode: parsed.gameplay?.hudMode || autoHud,
+        },
+        keybinds: {
+          p1: { ...defaults.keybinds.p1, ...(parsed.keybinds?.p1 || {}) },
+          p2: { ...defaults.keybinds.p2, ...(parsed.keybinds?.p2 || {}) },
+        },
+      };
+    } catch {
+      const fresh = JSON.parse(JSON.stringify(defaults));
+      fresh.gameplay.hudMode = autoHud;
+      return fresh;
+    }
+  }
+
+  saveSettings() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.settings));
+    } catch {
+      // ignore
+    }
+  }
+
+  resetSettings() {
+    this.settings = JSON.parse(JSON.stringify(this.defaultSettings));
+    this.settings.gameplay.hudMode = detectMobileViewport() ? 'mobile' : 'pc';
+    this.assets.updateAudioSettings(this.settings.audio);
+    this.input.setKeybinds(this.settings.keybinds);
+    this.renderer.settings = this.settings;
+    this.aiP2.setDifficulty(this.settings.gameplay.aiDifficulty ?? 4);
+    this.saveSettings();
+    this.ui.applyHudMode(this.settings.gameplay.hudMode);
+    this.ui.syncQuickButtons(this);
+  }
+
+  setHudMode(mode) {
+    this.settings.gameplay.hudMode = mode === 'mobile' ? 'mobile' : 'pc';
+    this.saveSettings();
+    this.ui.applyHudMode(this.settings.gameplay.hudMode);
+    this.ui.syncQuickButtons(this);
+  }
+
+  setAiDifficulty(level) {
+    this.settings.gameplay.aiDifficulty = Number(level);
+    this.aiP2.setDifficulty(this.settings.gameplay.aiDifficulty);
+    this.saveSettings();
+  }
+
+  start() {
+    this.goTitle();
+    this._lastTs = performance.now();
+    const tick = (ts) => {
+      const rawDt = (ts - this._lastTs) / 1000;
+      this._lastTs = ts;
+      const dt = Math.min(0.033, Math.max(0, rawDt));
+      this._update(dt);
+      this._raf = requestAnimationFrame(tick);
+    };
+    this._raf = requestAnimationFrame(tick);
+  }
+
+  goTitle() {
+    this.online?.leave();
+    this.screen = 'title';
+    this.paused = false;
+    this.input.clearAll();
+    this.assets.playBgm(this.rosterData.titleScene?.bgm);
+    this.ui.showScreen('title', this);
+  }
+
+  goSelect(mode = null) {
+    if (mode) this.mode = mode;
+    this.stageId = 'konoha';
+    this.normalizeSelection();
+    this.screen = 'select';
+    this.paused = false;
+    this.input.clearAll();
+    this.ui.showScreen('select', this);
+  }
+
+  startMatch(mode = null) {
+    if (mode) this.mode = mode;
+    this.stageId = 'konoha';
+    this.normalizeSelection();
+    this.screen = 'battle';
+    this._accum = 0;
+    this.paused = false;
+    this.input.clearAll();
+
+    this.match = {
+      round: 1,
+      p1Idx: 0,
+      p2Idx: 0,
+      p1TotalStats: { damageDealt: 0, hitsLanded: 0, maxCombo: 0, subsUsed: 0, ultsUsed: 0 },
+      p2TotalStats: { damageDealt: 0, hitsLanded: 0, maxCombo: 0, subsUsed: 0, ultsUsed: 0 },
+      matchOver: false,
+      roundEndingTimer: 0,
+      pendingWinnerSlot: null,
+      matchDuration: 0,
+    };
+
+    if (this.mode === 'training') {
+      this.training.aiActive = false;
+      this.training.dummyMode = 'stand';
+    }
+
+    const stage = this.rosterData.stages[0];
+    this.assets.playBgm(stage?.bgm);
+
+    this._initRound();
+    this.ui.showScreen('battle', this);
+    this.ui.applyHudMode(this.settings.gameplay.hudMode);
+    this.ui.syncBattleIcons(this);
+    this.ui.syncQuickButtons(this);
+  }
+
+  _initRound(keepP1 = false, keepP2 = false) {
+    const prevP1 = this.p1;
+    const prevP2 = this.p2;
+
+    this.renderer?.particleRunner?.clear?.();
+    this.world = new BattleWorld({
+      timelines: this.animTimelines,
+      mode: this.mode,
+      stageId: 'konoha',
+      seed: (this.online.connected ? 20261215 : this.settings.gameplay.seed || 20261215) + this.match.round * 997,
+      playSfx: (path, ch) => this.assets.playAudio(path, ch),
+      onDeath: (ch) => this._handleCharacterDeath(ch),
+      trainingInfiniteFire: this.mode === 'training' && this.training.infiniteFire,
+      trainingNoProt: this.mode === 'training' && this.training.noProt,
+      trainingNoCrit: this.mode === 'training' && this.training.noCrit,
+      trainingAiEnabled: this.mode === 'training' && this.training.aiActive,
+    });
+
+    if (this.match.round > 1 && prevP1) this.match.p1SummonUsed = prevP1.summonUsedCount || 0;
+    if (this.match.round > 1 && prevP2) this.match.p2SummonUsed = prevP2.summonUsedCount || 0;
+
+    const isRanked = this.mode === 'ranked';
+    const p1Id = this.selection.p1Squad[this.match.p1Idx] || 'taka_sasuke';
+    const p2Squad = isRanked && this.match.rankedOpp ? this.match.rankedOpp.squad : this.selection.p2Squad;
+    const p2Id = p2Squad[this.match.p2Idx] || 'edo_tobirama';
+    const p1Cfg = this.rosterData.characters.find((c) => c.id === p1Id) || this.rosterData.characters[2];
+    const p2Cfg = this.rosterData.characters.find((c) => c.id === p2Id) || this.rosterData.characters[1];
+
+    const p2ScrollKey = isRanked
+      ? (p2Id === 'white_mask' ? '反' : (this.match.rankedOpp?.scrolls?.[this.match.p2Idx] || '霸体'))
+      : this.selection.p2ScrollKey;
+    const p2SummonQueue = isRanked && this.match.rankedOpp
+      ? this.match.rankedOpp.summonQueue
+      : this.selection.p2SummonQueue;
+
+    // Secret Ranked AI high-score perks: 2900+ CD -1s; 3900+ zero ult recovery & all skills ground-sweep!
+    const rankedCdBonus = isRanked && this.ranked.score >= 2900 ? 1.0 : 0.0;
+    const rankedUltNoRecovery = isRanked && this.ranked.score >= 3900;
+    const rankedSkillGroundSweep = isRanked && this.ranked.score >= 3900;
+
+    this.p1 = new CharacterEntity({
+      slot: 'p1',
+      charId: p1Id,
+      config: p1Cfg,
+      timelines: this.animTimelines.characters?.[p1Id] || {},
+      kit: KITS[p1Id],
+      scrollKey: this.selection.p1ScrollKey,
+      summonKey: this.selection.p1SummonQueue[0] || this.selection.p1SummonKey,
+      summonQueue: this.selection.p1SummonQueue,
+      summonUsedCount: this.match.p1SummonUsed,
+      enhanceMode: '暂无',
+      hpMultiplier: this.online.connected ? 1 : this.settings.gameplay.hpMultiplier || 1.0,
+      spawnX: WORLD.P1_SPAWN_X,
+      spawnY: WORLD.SPAWN_Y,
+    });
+
+    this.p2 = new CharacterEntity({
+      slot: 'p2',
+      charId: p2Id,
+      config: p2Cfg,
+      timelines: this.animTimelines.characters?.[p2Id] || {},
+      kit: KITS[p2Id],
+      scrollKey: p2ScrollKey,
+      summonKey: p2SummonQueue[0] || this.selection.p2SummonKey,
+      summonQueue: p2SummonQueue,
+      summonUsedCount: this.match.p2SummonUsed,
+      rankedCdBonus,
+      rankedUltNoRecovery,
+      rankedSkillGroundSweep,
+      enhanceMode: '暂无',
+      hpMultiplier: this.online.connected ? 1 : this.settings.gameplay.hpMultiplier || 1.0,
+      spawnX: WORLD.P2_SPAWN_X,
+      spawnY: WORLD.SPAWN_Y,
+    });
+
+    if (this.match.round > 1 && prevP1) {
+      this.p1.ultPoints = prevP1.ultPoints;
+      if (keepP1 && !prevP1.isDead) {
+        this.p1.hp = Math.max(1, prevP1.hp);
+        this.p1.hpTrail = this.p1.hp;
+      }
+    }
+    if (this.match.round > 1 && prevP2) {
+      this.p2.ultPoints = prevP2.ultPoints;
+      if (keepP2 && !prevP2.isDead) {
+        this.p2.hp = Math.max(1, prevP2.hp);
+        this.p2.hpTrail = this.p2.hp;
+      }
+    }
+
+    this.world.addCharacter(this.p1);
+    this.world.addCharacter(this.p2);
+    this.input.clearAll();
+    if (this.mode === 'training') {
+      this.world.showSubtitle('演练模式 · 决斗场自由连招练习', 1.6);
+    } else {
+      this.world.startRoundIntro(this.match.round, 1.0);
+    }
+    this.ui.syncBattleIcons(this);
+  }
+
+  // ==================== 演练模式 (TRAINING DOCK) CONTROLS ====================
+  trainingSavePositions() {
+    if (!this.p1 || !this.p2) return;
+    this.training.savedP1Pos = { x: this.p1.baseX, y: this.p1.baseY, f: this.p1.facing };
+    this.training.savedP2Pos = { x: this.p2.baseX, y: this.p2.baseY, f: this.p2.facing };
+    this.world?.showSubtitle('已保存双方当前位置！', 1.3);
+  }
+
+  trainingHealAndResetCd() {
+    if (!this.p1 || !this.p2) return;
+    this.p1.resetCooldownsAndHeal();
+    this.p2.resetCooldownsAndHeal();
+    this.world?.showSubtitle('血量/冷却/奥义点已全部回复！', 1.3);
+  }
+
+  trainingResetPositions() {
+    if (!this.p1 || !this.p2) return;
+    const sp1 = this.training.savedP1Pos || { x: WORLD.P1_SPAWN_X, y: WORLD.SPAWN_Y, f: 1 };
+    const sp2 = this.training.savedP2Pos || { x: WORLD.P2_SPAWN_X, y: WORLD.SPAWN_Y, f: -1 };
+    for (const [ch, sp] of [[this.p1, sp1], [this.p2, sp2]]) {
+      ch.baseX = sp.x;
+      ch.baseY = sp.y;
+      ch.airHeight = 0;
+      ch.facing = sp.f;
+      ch.hitState = '无';
+      ch.attackState = '无';
+      ch.isDead = false;
+      ch.hp = ch.maxHp;
+      ch.hpTrail = ch.maxHp;
+      ch.spriteAlpha = 1;
+      ch.baseAlpha = 1;
+      ch.playAnim('待机', 0);
+      ch._resetProtection();
+    }
+    this.world.hitboxes = [];
+    this.world.effects = [];
+    this.world.kamuiSpaceActive = false;
+    this.world.ultFinisher = null;
+    this.renderer?.particleRunner?.clear?.();
+    this.world.restoreCamera();
+    this.world.showSubtitle('双方站位已复位！', 1.2);
+  }
+
+  trainingToggleInfiniteFire() {
+    this.training.infiniteFire = !this.training.infiniteFire;
+    if (this.world) {
+      this.world.trainingInfiniteFire = this.training.infiniteFire;
+      if (this.training.infiniteFire) {
+        this.p1?.resetCooldownsAndHeal();
+        this.p2?.resetCooldownsAndHeal();
+      }
+      this.world.showSubtitle(this.training.infiniteFire ? '无限火力已开启 (无CD+满豆)' : '无限火力已关闭', 1.3);
+    }
+    this.ui.syncQuickButtons(this);
+  }
+
+  trainingToggleAi() {
+    this.training.aiActive = !this.training.aiActive;
+    this.training.dummyMode = this.training.aiActive ? 'ai' : 'stand';
+    if (this.world) {
+      this.world.trainingAiEnabled = this.training.aiActive;
+      this.world.showSubtitle(this.training.aiActive ? `人机已启动 (${this.aiP2.cfg.name})` : '人机已关闭 (木桩站立)', 1.3);
+    }
+    this.ui.syncQuickButtons(this);
+  }
+
+  trainingToggleNoProt() {
+    this.training.noProt = !this.training.noProt;
+    if (this.world) {
+      this.world.trainingNoProt = this.training.noProt;
+      this.world.showSubtitle(this.training.noProt ? '已关闭浮空保护' : '已恢复黄/红保护', 1.3);
+    }
+    this.ui.syncQuickButtons(this);
+  }
+
+  togglePause() {
+    if (this.online.connected) return;
+    this.paused = !this.paused;
+    this.input.clearAll();
+    this.ui.setPauseVisible(this.paused);
+  }
+
+  _accumulateStats() {
+    if (!this.p1 || !this.p2) return;
+    for (const [src, dst] of [
+      [this.p1.stats, this.match.p1TotalStats],
+      [this.p2.stats, this.match.p2TotalStats],
+    ]) {
+      dst.damageDealt += src.damageDealt;
+      dst.hitsLanded += src.hitsLanded;
+      dst.maxCombo = Math.max(dst.maxCombo, src.maxCombo);
+      dst.subsUsed += src.subsUsed;
+      dst.ultsUsed += src.ultsUsed;
+    }
+  }
+
+  _handleCharacterDeath(deadChar) {
+    const killer = deadChar.slot === 'p1' ? this.p2 : this.p1;
+    const isUltKo = Boolean(deadChar.lastHitByUlt || (killer && killer.attackState.includes('奥义')));
+
+    if (isUltKo && killer && !killer.isDead) {
+      killer.changeUltPoints(1);
+    }
+
+    if (this.mode === 'training') {
+      if (isUltKo && killer) {
+        this.world.triggerUltFinisher(killer, deadChar);
+        this.world.ultFinisher.duration = 2.6;
+        this.world.showSubtitle('奥义终结！（木桩即将自动复活）', 2.4);
+      } else {
+        this.world.showSubtitle('木桩阵亡 · 自动回血复活！', 1.2);
+      }
+      const reviveDelay = isUltKo ? 2700 : 900;
+      setTimeout(() => {
+        if (this.screen === 'battle' && this.mode === 'training' && deadChar) {
+          deadChar.isDead = false;
+          deadChar.hitState = '无';
+          deadChar.attackState = '无';
+          deadChar.lastHitByUlt = false;
+          deadChar.hp = deadChar.maxHp;
+          deadChar.hpTrail = deadChar.maxHp;
+          deadChar.spriteAlpha = 1;
+          deadChar.baseAlpha = 1;
+          deadChar.playAnim('待机', 0);
+          deadChar._resetProtection();
+          if (this.world) this.world.ultFinisher = null;
+        }
+      }, reviveDelay);
+      return;
+    }
+
+    if (this.match.roundEndingTimer > 0 || this.match.matchOver) return;
+    this.world.isFighting = false;
+    this.match.pendingWinnerSlot = deadChar.slot === 'p1' ? 'p2' : 'p1';
+    if (isUltKo && killer) {
+      this.world.triggerUltFinisher(killer, deadChar);
+      this.match.roundEndingTimer = 4.0;
+    } else {
+      this.assets.playAudio('assets/audio/sfx_start.mp3', 'sfx');
+      this.match.roundEndingTimer = 1.65;
+      this.world.triggerKoBanner(deadChar.slot === 'p2' ? '1P 胜出！' : '2P 胜出！');
+      this.world.showSubtitle(deadChar.slot === 'p2' ? 'K.O. · 1P 胜出！' : 'K.O. · 2P 胜出！', 1.6);
+    }
+  }
+
+  _finishRound() {
+    this._accumulateStats();
+    const is3v3 = this.mode === '3v3_ai' || this.mode === '3v3_pvp' || this.mode === 'ranked';
+    const winnerSlot = this.match.pendingWinnerSlot;
+
+    if (is3v3) {
+      if (winnerSlot === 'p1') this.match.p2Idx += 1;
+      else this.match.p1Idx += 1;
+
+      if (this.match.p1Idx < 3 && this.match.p2Idx < 3) {
+        this.match.round += 1;
+        this.match.pendingWinnerSlot = null;
+        this._initRound(winnerSlot === 'p1', winnerSlot === 'p2');
+        return;
+      }
+    }
+
+    if (this.mode === 'ranked') {
+      const oldScore = this.ranked.score;
+      const won = winnerSlot === 'p1';
+      const delta = won ? 100 : -50;
+      const newScore = Math.max(0, Math.min(4000, oldScore + delta));
+      this.ranked.score = newScore;
+      if (won) {
+        this.ranked.wins += 1;
+        this.ranked.streak = Math.max(1, (this.ranked.streak || 0) + 1);
+      } else {
+        this.ranked.losses += 1;
+        this.ranked.streak = 0;
+      }
+      this.saveRanked();
+      this.match.rankedResult = {
+        oldScore,
+        newScore,
+        delta: newScore - oldScore,
+        rawDelta: delta,
+        rankInfo: getRankInfo(newScore),
+      };
+    }
+
+    this.match.matchOver = true;
+    const winChar = winnerSlot === 'p1' ? this.p1 : this.p2;
+    this.ui.showResult(this, winnerSlot, winChar);
+  }
+
+  _update(dt) {
+    if (this.screen === 'title') {
+      this.renderer.renderTitle(dt);
+      return;
+    }
+    if (this.screen !== 'battle' || !this.world) return;
+
+    if (this.online.guest) {
+      this.online.sendControls();
+    } else if (!this.paused) {
+      this._accum += dt;
+      while (this._accum >= WORLD.FIXED_DT) {
+        this._accum -= WORLD.FIXED_DT;
+        if (this.online.connected) this.online.hostTick();
+        else this._fixedStep(WORLD.FIXED_DT);
+      }
+    }
+
+    const view = this.online.guest ? this.online.preview() : this.world;
+    this.renderer.renderBattle(view, this.paused ? 0 : dt);
+    this.ui.updateBattleHud(this);
+  }
+
+  _fixedStep(dt, inputs = null) {
+    this.match.matchDuration += dt;
+
+    if (this.match.roundEndingTimer > 0) {
+      const p1Peek = inputs?.[0] ?? this.input.pollPlayer('p1');
+      if (this.world.ultFinisher && this.world.ultFinisher.elapsed >= 0.85 && (p1Peek.justPressed.sub || p1Peek.justPressed.attack)) {
+        this.world.skipUltFinisher();
+        this.match.roundEndingTimer = Math.min(this.match.roundEndingTimer, 0.08);
+      }
+      this.match.roundEndingTimer -= dt;
+      this.world.step(dt, {});
+      if (this.match.roundEndingTimer <= 0) {
+        this.world.ultFinisher = null;
+        this._finishRound();
+      }
+      return;
+    }
+
+    const p1Input = inputs?.[0] ?? this.input.pollPlayer('p1');
+    let p2Input;
+    if (this.mode === '1v1_pvp' || this.mode === '3v3_pvp') {
+      p2Input = inputs?.[1] ?? this.input.pollPlayer('p2');
+    } else if (this.mode === 'training') {
+      const dummyMode = this.training.aiActive ? 'ai' : this.training.dummyMode;
+      p2Input = this.aiP2.think(this.p2, dt, this.world, dummyMode);
+    } else {
+      p2Input = this.aiP2.think(this.p2, dt, this.world, null);
+    }
+
+    this.world.step(dt, { p1: p1Input, p2: p2Input });
+
+    if (this.mode !== 'training' && this.world.isFighting && this.world.roundTimer <= 0) {
+      this.world.isFighting = false;
+      this.match.pendingWinnerSlot = this.p1.hp >= this.p2.hp ? 'p1' : 'p2';
+      this.match.roundEndingTimer = 1.4;
+      this.world.showSubtitle('时间到！按剩余血量判定胜负', 1.4);
+    }
+  }
+}
+
+
+  /* ===== src/main.js ===== */
+/* src/main.js */
+
+/**
+ * Entry point for 《HTML火影1.0》
+ */
+
+
+
+
+
+
+async function loadJson(path) {
+  if (typeof window !== 'undefined' && window.__EMBEDDED_JSON__ && Object.prototype.hasOwnProperty.call(window.__EMBEDDED_JSON__, path)) {
+    return window.__EMBEDDED_JSON__[path];
+  }
+  const res = await fetch(path);
+  if (!res.ok) throw new Error(`配置读取失败: ${path} (HTTP ${res.status})`);
+  return res.json();
+}
+
+async function boot() {
+  window.__HTML_NARUTO_BOOTED__ = true;
+  const statusEl = document.getElementById('loadingStatus');
+
+  try {
+    if (statusEl) statusEl.textContent = '正在加载 HTML火影1.0 核心资源...';
+    const [defaultSettings, rosterData, animTimelines] = await Promise.all([
+      loadJson('data/settings.json'),
+      loadJson('data/roster.json'),
+      loadJson('data/anim_timelines.json'),
+    ]);
+
+    const canvas = document.getElementById('gameCanvas');
+    const assets = new AssetManager(defaultSettings.audio);
+    const input = new InputManager(defaultSettings.keybinds);
+    input.attach();
+
+    const renderer = new GameRenderer(canvas, assets, defaultSettings, rosterData);
+    const ui = new UIManager({ rosterData, assets, input });
+    assets.setErrorListener((msg) => ui.pushError(msg));
+
+    const game = new GameController({
+      rosterData,
+      defaultSettings,
+      animTimelines,
+      assets,
+      input,
+      renderer,
+      ui,
+    });
+
+    ui.attachGame(game);
+    game.online = new OnlineDuel(game);
+    game.start();
+
+    // Auto-switch to mobile wheel HUD if resized into mobile portrait/landscape
+    const onResize = () => {
+      if (window.innerWidth <= 900 && game.settings.gameplay.hudMode !== 'mobile') {
+        game.setHudMode('mobile');
+      }
+    };
+    window.addEventListener('resize', onResize);
+
+    const preloadReport = await assets.preloadRoster(rosterData, (d, t) => ui.setLoadingProgress(d, t));
+    ui.setLoadingProgress(1, 1);
+
+
+    window.__HTML_NARUTO__ = { game, assets, input, renderer, ui, preloadReport };
+  } catch (err) {
+    console.error('[HtmlNaruto1.0] Boot error:', err);
+    const banner = document.getElementById('assetErrorBanner');
+    const txt = document.getElementById('assetErrorText');
+    if (banner && txt) {
+      banner.classList.remove('hidden');
+      txt.textContent = `启动失败：${err.message}`;
+    }
+  }
+}
+
+boot();
+
+
+})();

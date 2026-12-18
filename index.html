@@ -1,8 +1,508 @@
 <!doctype html>
 <html lang="zh-CN">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>HTML火影1.0 · 许沐沐XuMumu</title>
-<style>body{margin:0;background:#070912}iframe{position:fixed;inset:0;width:100%;height:100%;border:0}</style>
-<iframe title="HTML火影1.0" src="https://www.bilibilitoy.com/toy/XU4pxb8PHAVwAJ12/66138792799232-v115526/index.html" allow="fullscreen; gamepad; autoplay" allowfullscreen></iframe>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>HTML火影1.0 · 好友对战版</title>
+<meta name="author" content="原作 许沐沐XuMumu">
+<meta name="description" content="HTML火影1.0 好友对战版，支持 1v1 和 3v3 双人房间。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg viewBox='0 0 32 32' fill='none'%3E%3Crect width='32' height='32' rx='6' fill='%23dc2626'/%3E%3Ccircle cx='16' cy='16' r='9' stroke='%23fde047' stroke-width='3'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="styles.css?v=duel2" />
+</head>
+<body>
+  <div id="appShell">
+    <div id="stageViewport">
+      <canvas id="gameCanvas" width="1280" height="720"></canvas>
+
+      <div id="assetErrorBanner" class="hidden" role="alert">
+        <span id="assetErrorText"></span>
+        <button type="button" onclick="this.parentElement.classList.add('hidden')">关闭</button>
+      </div>
+
+      <!-- ==================== 1. TITLE SCREEN ==================== -->
+      <section id="titleScreen">
+        <div class="title-top">
+          <div class="pill-group">
+            <span class="pill-tag">HTML火影 1.0</span>
+            
+          </div>
+          <div id="loadingStatus">正在加载资源...</div>
+        </div>
+
+        <div class="title-hero">
+          
+          <h1 class="logo-main">HTML火影1.0</h1>
+
+          <div class="title-stack">
+            <button id="btnTitleRanked" type="button" class="btn-primary ranked-btn">
+              <span>排位赛 (<strong id="titleRankedBadge">超影 · 2400分</strong>)</span>
+              <span>冲击4000 →</span>
+            </button>
+            <button id="btnTitleTrain" type="button" class="btn-primary purple">
+              <span>演练模式</span>
+              <span>立即开练 →</span>
+            </button>
+            <button id="btnTitle3v3" type="button" class="btn-primary">
+              <span>3v3 决斗场</span>
+              <span>车轮实战 →</span>
+            </button>
+            <button id="btnTitle1v1" type="button" class="btn-primary blue">
+              <span>1v1 / 双人同屏决斗</span>
+              <span>选人备战 →</span>
+            </button>
+            <button id="netOpen" class="btn-primary purple">好友联机<span>创建 / 加入房间</span></button>
+          </div>
+        </div>
+
+        <div class="title-bottom">
+          <button id="btnTitleSettings" type="button" class="btn-secondary">系统设置 / 音效 / 键位 / 难度</button>
+          <span class="title-hint">PC: WASD + J/U/I/O/K/L/Space</span>
+        </div>
+      </section>
+
+      <!-- ==================== 2. SQUAD & STAGE SELECT ==================== -->
+      <section id="selectScreen" class="hidden">
+        <div class="select-top">
+          <div>
+            <h2 class="select-heading">选择阵容</h2>
+            
+          </div>
+          <div class="mode-strip">
+            <button type="button" class="btn-chip ranked-chip" data-mode-btn="ranked">排位赛</button>
+            <button type="button" class="btn-chip" data-mode-btn="training">演练模式</button>
+            <button type="button" class="btn-chip" data-mode-btn="3v3_ai">3v3 人机</button>
+            <button type="button" class="btn-chip" data-mode-btn="3v3_pvp">3v3 双人</button>
+            <button type="button" class="btn-chip" data-mode-btn="1v1_ai">1v1 人机</button>
+            <button type="button" class="btn-chip" data-mode-btn="1v1_pvp">1v1 双人</button>
+          </div>
+        </div>
+
+        <div class="stage-bar">
+          
+          <span id="netInfo">全角色 · 全通灵开放</span>
+          <div class="stage-right">
+            <span id="selectRankedBadge" class="ranked-pill hidden">排位段位：超影 · 2400/4000 (胜+100 / 负-50)</span>
+            <label id="selectAiDiffWrap" class="diff-label" for="selectAiDiff">人机强度:
+              <select id="selectAiDiff" class="ui-select">
+                <option value="0">简单</option>
+                <option value="1">普通</option>
+                <option value="2">困难</option>
+                <option value="3">超影</option>
+                <option value="4" selected>绝影·极智</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="select-cols">
+          <div class="select-col">
+            <h3><span>1P 出战阵容</span></h3>
+            <div id="p1CharGrid" class="pick-grid"></div>
+            <div id="p1LeadDesc" class="lead-desc"></div>
+            <div class="sub-label">秘卷</div>
+            <div id="p1ScrollGrid" class="mini-row four"></div>
+            <div class="sub-label">通灵 (每局3次 · 不可重复)</div>
+            <div id="p1SummonGrid" class="mini-row"></div>
+          </div>
+
+          <div class="select-col">
+            <h3><span id="p2ColTitle">2P / 电脑人机阵容</span></h3>
+            <div id="p2SelectNormal">
+              <div id="p2CharGrid" class="pick-grid"></div>
+              <div id="p2LeadDesc" class="lead-desc"></div>
+              <div class="sub-label">秘卷</div>
+              <div id="p2ScrollGrid" class="mini-row four"></div>
+              <div class="sub-label">通灵 (每局3次 · 不可重复)</div>
+              <div id="p2SummonGrid" class="mini-row"></div>
+            </div>
+            <div id="p2RankedLocked" class="ranked-locked-box hidden">
+              <div class="ranked-lock-icon">⚔️</div>
+              <div id="p2RankedTierTitle" class="ranked-lock-title">排位赛神秘对手</div>
+              <div id="p2RankedTierSub" class="ranked-lock-sub">当前段位：超影 · 2400 / 4000 分</div>
+              <div class="ranked-lock-rules">
+                <div>• 对手忍者、秘卷、通灵由系统自动匹配，玩家不可选择</div>
+                <div>• 人机智能每 +100 分阶梯强化，最高 4000 分</div>
+                <div>• 人机允许重复携带通灵（每局上限 3 次）</div>
+                <div>• 排位白面具固定携带专属「宇智波反弹」</div>
+                <div>• 胜一场 +100 分，负一场 -50 分</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="select-foot">
+          <button id="btnSelectBack" type="button" class="btn-secondary">← 返回主界面</button>
+          <button id="btnStartDuel" type="button" class="btn-primary start-duel-btn">进入决斗场！</button>
+        </div>
+      </section>
+
+      <!-- ==================== 3. BATTLE HUD ==================== -->
+      <section id="battleHud" class="hidden hud-pc">
+        <div class="hud-top">
+          <!-- Left Fighter (1P) -->
+          <div class="fighter-hud left">
+            <div class="portrait-box ally">
+              <img id="p1Portrait" alt="1P" />
+              <span id="p1ProtBadge" class="prot-badge hidden">黄保</span>
+            </div>
+            <div class="bars-col">
+              <div class="name-row">
+                <span id="p1Name" class="hud-name">宇智波佐助[鹰]</span>
+                <span id="p1HpNum" class="hud-hp-num">10000/10000</span>
+              </div>
+              <div class="hp-track">
+                <div id="p1HpTrail" class="hp-trail" style="width: 100%;"></div>
+                <div id="p1HpFill" class="hp-fill" style="width: 100%;"></div>
+              </div>
+              <div class="energy-track" title="能量条">
+                <div id="p1EnergyFill" class="energy-fill" style="width: 0%;"></div>
+              </div>
+              <div class="orb-row">
+                <div id="p1EnergyRow" class="energy-row" title="奥义点（满4颗释放奥义，替身消耗1颗）">
+                  <span class="ult-diamond filled"></span>
+                  <span class="ult-diamond filled"></span>
+                  <span class="ult-diamond"></span>
+                  <span class="ult-diamond"></span>
+                </div>
+                <span id="p1StatusTag" class="status-tag"></span>
+              </div>
+              <!-- PC HUD Horizontal Skill/CD Row -->
+              <div id="p1PcSkillRow" class="pc-skill-row">
+                <button id="pcP1SummonSlot" type="button" class="pc-slot" data-vaction="summon" title="通灵 (L · 每局最多3次)">
+                  <img id="pcP1SummonImg" alt="通灵" />
+                  <span id="pcP1SummonCount" class="summon-cnt">x3</span>
+                  <span id="pcP1CdSummon" class="pc-cd hidden"></span>
+                  <span class="pc-key" id="pcKbSummon">L</span>
+                </button>
+                <button type="button" class="pc-slot" data-vaction="scroll" title="秘卷 (K)">
+                  <img id="pcP1ScrollImg" class="pixel-art" alt="秘卷" />
+                  <span id="pcP1CdScroll" class="pc-cd hidden"></span>
+                  <span class="pc-key" id="pcKbScroll">K</span>
+                </button>
+                <button type="button" class="pc-slot sub-slot" data-vaction="sub" title="替身术 (Space)">
+                  <img src="assets/ui/icon_sub_log.webp" class="sub-log-img" alt="替身" />
+                  <span id="pcP1CdSub" class="pc-cd hidden"></span>
+                  <span class="pc-key" id="pcKbSub">Sp</span>
+                </button>
+                <button type="button" class="pc-slot" data-vaction="skill1" title="一技能 (U)">
+                  <img id="pcP1S1Img" class="pixel-art" alt="一技能" />
+                  <svg class="yellow-ring" viewBox="0 0 44 44"><circle id="pcP1YelRingS1" class="yr-arc" cx="22" cy="22" r="20"/></svg>
+                  <span id="pcP1YelS1" class="pc-yellow-bar" style="width:0%"></span>
+                  <span id="pcP1YelTxtS1" class="yel-sec hidden"></span>
+                  <span id="pcP1CdS1" class="pc-cd hidden"></span>
+                  <span class="pc-key" id="pcKbS1">U</span>
+                </button>
+                <button type="button" class="pc-slot" data-vaction="skill2" title="二技能 (I)">
+                  <img id="pcP1S2Img" class="pixel-art" alt="二技能" />
+                  <svg class="yellow-ring" viewBox="0 0 44 44"><circle id="pcP1YelRingS2" class="yr-arc" cx="22" cy="22" r="20"/></svg>
+                  <span id="pcP1YelS2" class="pc-yellow-bar" style="width:0%"></span>
+                  <span id="pcP1YelTxtS2" class="yel-sec hidden"></span>
+                  <span id="pcP1CdS2" class="pc-cd hidden"></span>
+                  <span class="pc-key" id="pcKbS2">I</span>
+                </button>
+                <button type="button" class="pc-slot ult-slot" data-vaction="ultimate" title="奥义 (O)">
+                  <img id="pcP1UltImg" class="pixel-art" alt="奥义" />
+                  <span id="pcP1UltMask" class="pc-ult-mask"></span>
+                  <span class="pc-key" id="pcKbUlt">O</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Center Round Timer + 3v3 Bench Portraits -->
+          <div class="center-block">
+            <div id="p1BenchRow" class="bench-row"></div>
+            <div class="timer-box">
+              <div id="roundLabel">演练模式</div>
+              <div id="roundTimer">∞</div>
+            </div>
+            <div id="p2BenchRow" class="bench-row"></div>
+          </div>
+
+          <!-- Right Fighter (2P / AI) -->
+          <div class="fighter-hud right">
+            <div class="portrait-box enemy">
+              <img id="p2Portrait" alt="2P" />
+              <span id="p2ProtBadge" class="prot-badge hidden">黄保</span>
+            </div>
+            <div class="bars-col">
+              <div class="name-row">
+                <span id="p2Name" class="hud-name">千手扉间[秽土转生]</span>
+                <span id="p2HpNum" class="hud-hp-num">10000/10000</span>
+              </div>
+              <div class="hp-track">
+                <div id="p2HpTrail" class="hp-trail" style="width: 100%;"></div>
+                <div id="p2HpFill" class="hp-fill" style="width: 100%;"></div>
+              </div>
+              <div class="energy-track">
+                <div id="p2EnergyFill" class="energy-fill" style="width: 0%;"></div>
+              </div>
+              <div class="orb-row">
+                <div id="p2EnergyRow" class="energy-row">
+                  <span class="ult-diamond filled"></span>
+                  <span class="ult-diamond filled"></span>
+                  <span class="ult-diamond"></span>
+                  <span class="ult-diamond"></span>
+                </div>
+                <span id="p2StatusTag" class="status-tag"></span>
+              </div>
+              <!-- P2 PC HUD Skill/CD Status Row -->
+              <div id="p2PcSkillRow" class="pc-skill-row right">
+                <div id="pcP2SummonSlot" class="pc-slot mini"><img id="pcP2SummonImg" alt="通灵" /><span id="pcP2SummonCount" class="summon-cnt mini">x3</span><span id="pcP2CdSummon" class="pc-cd hidden"></span></div>
+                <div class="pc-slot mini"><img id="pcP2ScrollImg" class="pixel-art" alt="秘卷" /><span id="pcP2CdScroll" class="pc-cd hidden"></span></div>
+                <div class="pc-slot mini sub-slot"><img src="assets/ui/icon_sub_log.webp" class="sub-log-img" alt="替身" /><span id="pcP2CdSub" class="pc-cd hidden"></span></div>
+                <div class="pc-slot mini"><img id="pcP2S1Img" class="pixel-art" alt="一技能" /><svg class="yellow-ring" viewBox="0 0 44 44"><circle id="pcP2YelRingS1" class="yr-arc" cx="22" cy="22" r="20"/></svg><span id="pcP2YelS1" class="pc-yellow-bar" style="width:0%"></span><span id="pcP2CdS1" class="pc-cd hidden"></span></div>
+                <div class="pc-slot mini"><img id="pcP2S2Img" class="pixel-art" alt="二技能" /><svg class="yellow-ring" viewBox="0 0 44 44"><circle id="pcP2YelRingS2" class="yr-arc" cx="22" cy="22" r="20"/></svg><span id="pcP2YelS2" class="pc-yellow-bar" style="width:0%"></span><span id="pcP2CdS2" class="pc-cd hidden"></span></div>
+                <div class="pc-slot mini"><img id="pcP2UltImg" class="pixel-art" alt="奥义" /></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Compact Quick Tools -->
+        <div class="quick-tools">
+          <button id="btnPause" type="button" class="btn-chip">暂停</button>
+          <button id="btnToggleHudMode" type="button" class="btn-chip">布局: 触控轮盘</button>
+          <button id="btnQuickHitbox" type="button" class="btn-chip">判定框</button>
+          <button id="btnQuickMute" type="button" class="btn-chip">音效开</button>
+        </div>
+
+        <!-- Combo Counters -->
+        <div id="p1Combo" class="combo-badge left hidden"></div>
+        <div id="p2Combo" class="combo-badge right hidden"></div>
+
+        <!-- Training Dock -->
+        <div id="trainingDock" class="training-dock hidden">
+          <button id="btnTrainSavePos" type="button" class="dock-btn">设位</button>
+          <button id="btnTrainHeal" type="button" class="dock-btn">回复</button>
+          <button id="btnTrainResetPos" type="button" class="dock-btn">复位</button>
+          <button id="btnTrainInfFire" type="button" class="dock-btn">无限火力</button>
+          <button id="btnTrainToggleAi" type="button" class="dock-btn">人机启动</button>
+          <button id="btnTrainNoProt" type="button" class="dock-btn">关闭保护</button>
+        </div>
+
+        <!-- Mobile HUD Controls -->
+        <div id="virtualJoystick" class="mobile-only" aria-label="八向虚拟摇杆">
+          <span class="joy-arrow joy-up"></span>
+          <span class="joy-arrow joy-down"></span>
+          <span class="joy-arrow joy-left"></span>
+          <span class="joy-arrow joy-right"></span>
+          <div id="joystickKnob"></div>
+        </div>
+
+        <div class="skill-wheel mobile-only" aria-label="扇形技能按键">
+          <button id="wheelBtnSub" type="button" class="wheel-btn sub-wheel-btn" data-vaction="sub" title="替身术">
+            <img src="assets/ui/icon_sub_log.webp" class="sub-log-img" alt="替身" />
+            <span id="cdSub" class="cd-mask hidden"></span>
+            <span id="kbSub" class="kb-tag">替身</span>
+          </button>
+          <button id="wheelBtnSummon" type="button" class="wheel-btn" data-vaction="summon" title="通灵术 (每局最多3次)">
+            <img id="wheelSummonImg" alt="通灵" />
+            <span id="wheelSummonCount" class="summon-cnt wheel">x3</span>
+            <span id="cdSummon" class="cd-mask hidden"></span>
+            <span id="kbSummon" class="kb-tag">通灵</span>
+          </button>
+          <button id="wheelBtnUlt" type="button" class="wheel-btn" data-vaction="ultimate" title="奥义">
+            <div id="wheelUltWater"></div>
+            <img id="wheelUltImg" class="pixel-art" alt="奥义" />
+            <span id="kbUlt" class="kb-tag">奥义</span>
+          </button>
+          <button id="wheelBtnS2" type="button" class="wheel-btn" data-vaction="skill2" title="二技能">
+            <img id="wheelS2Img" class="pixel-art" alt="二技能" />
+            <svg class="yellow-ring wheel-yr" viewBox="0 0 44 44"><circle id="wheelYelRingS2" class="yr-arc" cx="22" cy="22" r="20"/></svg>
+            <span id="wheelYelTxtS2" class="yel-sec wheel hidden"></span>
+            <span id="cdS2" class="cd-mask hidden"></span>
+            <span id="kbS2" class="kb-tag">二技</span>
+          </button>
+          <button id="wheelBtnS1" type="button" class="wheel-btn" data-vaction="skill1" title="一技能">
+            <img id="wheelS1Img" class="pixel-art" alt="一技能" />
+            <svg class="yellow-ring wheel-yr" viewBox="0 0 44 44"><circle id="wheelYelRingS1" class="yr-arc" cx="22" cy="22" r="20"/></svg>
+            <span id="wheelYelTxtS1" class="yel-sec wheel hidden"></span>
+            <span id="cdS1" class="cd-mask hidden"></span>
+            <span id="kbS1" class="kb-tag">一技</span>
+          </button>
+          <button id="wheelBtnScroll" type="button" class="wheel-btn" data-vaction="scroll" title="秘卷">
+            <img id="wheelScrollImg" class="pixel-art" alt="秘卷" />
+            <span id="cdScroll" class="cd-mask hidden"></span>
+            <span id="kbScroll" class="kb-tag">秘卷</span>
+          </button>
+          <button id="wheelBtnAttack" type="button" class="wheel-btn" data-vaction="attack" title="普通攻击">
+            <span class="fist-glyph">攻</span>
+            <span id="kbAttack" class="kb-tag">普攻</span>
+          </button>
+        </div>
+
+        <div id="battleKeyStrip"></div>
+      </section>
+
+      <!-- ==================== PAUSE ==================== -->
+      <div id="pauseOverlay" class="modal-backdrop hidden">
+        <div class="modal-card narrow">
+          <div class="modal-head"><h3>战斗暂停</h3><small style="color:#94a3b8;">Esc 继续</small></div>
+          <div class="modal-body pause-stack">
+            <button id="btnResume" type="button" class="btn-primary" style="justify-content:center;">继续战斗</button>
+            <button id="btnPauseRestart" type="button" class="btn-secondary">重新开始</button>
+            <button id="btnPauseSelect" type="button" class="btn-secondary">更换忍者阵容</button>
+            <button id="btnPauseSettings" type="button" class="btn-secondary">键位 / 布局 / 音量设置</button>
+            <button id="btnPauseTitle" type="button" class="btn-secondary">返回主界面</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== RESULT ==================== -->
+      <div id="resultOverlay" class="modal-backdrop hidden">
+        <div class="modal-card">
+          <div class="modal-head">
+            <h3 id="resultTitle" style="color: #fde047;">决斗结算</h3>
+            <span id="resultMeta" style="font-size: 12px; color: #cbd5e1;"></span>
+          </div>
+          <div class="modal-body">
+            <div id="resultRankedBanner" class="ranked-result-banner hidden"></div>
+            <img id="resultSplash" class="result-splash hidden" alt="终结奥义图" />
+            <table class="stats-table">
+              <thead><tr><th>战斗数据统计</th><th>1P 阵容</th><th>2P / 人机阵容</th></tr></thead>
+              <tbody id="resultStatsBody"></tbody>
+            </table>
+          </div>
+          <div class="modal-foot">
+            <button id="btnResultTitle" type="button" class="btn-secondary">返回主界面</button>
+            <button id="btnResultSelect" type="button" class="btn-secondary">调整阵容</button>
+            <button id="btnResultRematch" type="button" class="btn-primary">再来一局</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== SETTINGS (UGC SAFE CONTROLS) ==================== -->
+      <div id="settingsModal" class="modal-backdrop hidden">
+        <div class="modal-card">
+          <div class="modal-head"><h3>系统设置 (HTML火影1.0)</h3><button id="btnCloseSettings" type="button" class="btn-secondary">关闭</button></div>
+          <div class="modal-body">
+            <div class="settings-tabs">
+              <button type="button" class="btn-chip active" data-settings-tab="audio">音频与 BGM</button>
+              <button type="button" class="btn-chip" data-settings-tab="keys">键盘映射</button>
+              <button type="button" class="btn-chip" data-settings-tab="params">HUD 与难度</button>
+            </div>
+
+            <div data-settings-panel="audio">
+              <div class="form-row">
+                <span>主音量 (<strong id="valMaster">85%</strong>)</span>
+                <div class="vol-stepper">
+                  <button type="button" class="btn-chip" data-vol-key="masterVolume" data-vol-step="-0.1">-10%</button>
+                  <button type="button" class="btn-chip" data-vol-key="masterVolume" data-vol-step="0.1">+10%</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <span>背景音乐 BGM (<strong id="valBgm">35%</strong>)</span>
+                <div class="vol-stepper">
+                  <button type="button" class="btn-chip" data-vol-key="bgmVolume" data-vol-step="-0.1">-10%</button>
+                  <button type="button" class="btn-chip" data-vol-key="bgmVolume" data-vol-step="0.1">+10%</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <span>战斗音效 (<strong id="valSfx">90%</strong>)</span>
+                <div class="vol-stepper">
+                  <button type="button" class="btn-chip" data-vol-key="sfxVolume" data-vol-step="-0.1">-10%</button>
+                  <button type="button" class="btn-chip" data-vol-key="sfxVolume" data-vol-step="0.1">+10%</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <span>忍者语音 (<strong id="valVoice">95%</strong>)</span>
+                <div class="vol-stepper">
+                  <button type="button" class="btn-chip" data-vol-key="voiceVolume" data-vol-step="-0.1">-10%</button>
+                  <button type="button" class="btn-chip" data-vol-key="voiceVolume" data-vol-step="0.1">+10%</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <span>静音开关</span>
+                <button id="btnToggleMuted" type="button" class="btn-chip">未静音</button>
+              </div>
+              <div class="form-row">
+                <span>快捷操作</span>
+                <div style="display:flex;gap:8px;">
+                  <button id="btnTestSfx" type="button" class="btn-secondary">测试替身音效</button>
+                  <button id="btnFullscreen" type="button" class="btn-secondary">切换全屏</button>
+                </div>
+              </div>
+            </div>
+
+            <div data-settings-panel="keys" class="hidden">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+                <small style="color:#fde68a;">点击任意按键可重新绑定键盘映射：</small>
+                <div style="display:flex;gap:6px;">
+                  <button id="btnP2Numpad" type="button" class="btn-chip">P2小键盘预设</button>
+                  <button id="btnP2Laptop" type="button" class="btn-chip">P2笔记本预设</button>
+                </div>
+              </div>
+              <div id="keyConflictBanner" class="conflict-banner hidden"></div>
+              <div class="kb-head"><span>动作</span><span>1P 玩家</span><span>2P 玩家</span></div>
+              <div id="keybindGrid"></div>
+            </div>
+
+            <div data-settings-panel="params" class="hidden">
+              <div class="form-row">
+                <label for="selHudMode">战斗界面布局</label>
+                <select id="selHudMode" class="ui-select">
+                  <option value="mobile">触控轮盘布局</option>
+                  <option value="pc">PC 键鼠布局 (顶部技能栏 + 键鼠操作)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label for="selAiDiff">人机难度</label>
+                <select id="selAiDiff" class="ui-select">
+                  <option value="0">简单 (基础练习)</option>
+                  <option value="1">普通 (标准对战)</option>
+                  <option value="2">困难 (主动连招 + 替身反打)</option>
+                  <option value="3">超影 (实时反应 + 控距拉扯)</option>
+                  <option value="4" selected>绝影·极智 (纯反应 + 控距骗替 + 金刚体顶技 + 控资源)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <span>血量倍率 (1.0 = 10000血)</span>
+                <div class="vol-stepper">
+                  <button type="button" class="btn-chip" data-hp-mult="0.75">0.75x</button>
+                  <button type="button" class="btn-chip active" data-hp-mult="1">1.0x</button>
+                  <button type="button" class="btn-chip" data-hp-mult="1.5">1.5x</button>
+                  <button type="button" class="btn-chip" data-hp-mult="2">2.0x</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <span>显示 2.5D 判定框 (F3)</span>
+                <button id="btnToggleHitboxSet" type="button" class="btn-chip">关</button>
+              </div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button id="btnResetSettings" type="button" class="btn-secondary">恢复默认设置</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    setTimeout(function () {
+      if (!window.__HTML_NARUTO_BOOTED__) {
+        var b = document.getElementById('assetErrorBanner');
+        var t = document.getElementById('assetErrorText');
+        if (b && t) {
+          b.classList.remove('hidden');
+          t.textContent = '启动初始化异常，请刷新页面重试。';
+        }
+      }
+    }, 3500);
+  </script>
+  <script defer src="dist/game_data.js"></script>
+  <script defer src="vendor/peerjs.min.js"></script>
+  <script defer src="dist/game_bundle.js?v=duel2"></script>
+<dialog id="netDialog">
+  <button id="netClose" class="btn-chip">返回</button><h2>好友联机</h2>
+  <p>原作 许沐沐XuMumu · 好友对战改版<br>双方使用同一版本，各自用 1P 键位或触屏操作。仅向好友分享房间码，直连可能让对方看到你的 IP。</p>
+  <div><button id="netOne" class="btn-primary blue">创建 1v1</button><button id="netThree" class="btn-primary">创建 3v3</button></div>
+  <div><input id="netCode" placeholder="好友的 8 位房间码" maxlength="8" autocomplete="off"><button id="netJoin" class="btn-secondary">加入房间</button></div>
+  <button id="netInvite" class="btn-chip" hidden>复制邀请链接</button>
+  <output id="netStatus" aria-live="polite"></output>
+</dialog>
+<output id="netStats"></output>
+<button id="netExit" class="btn-chip">退出联机</button>
+</body>
 </html>
