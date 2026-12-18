@@ -1,0 +1,1 @@
+{"name":"woxiao-room","private":true,"type":"module","scripts":{"start":"node server.mjs"},"engines":{"node":"22.x"},"dependencies":{"ws":"8.21.0"}}

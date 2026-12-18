@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: woxiao-duel-604
+    runtime: node
+    region: singapore
+    plan: free
+    rootDir: standalone
+    buildCommand: npm install --omit=dev --ignore-scripts --no-audit --no-fund
+    startCommand: node server.mjs
+    healthCheckPath: /health
+    autoDeployTrigger: "off"
