@@ -11806,7 +11806,7 @@ async function boot() {
   const statusEl = document.getElementById('loadingStatus');
 
   try {
-    if (statusEl) statusEl.textContent = '正在加载 HTML火影1.0 核心资源...';
+    if (statusEl) statusEl.textContent = '正在加载 woxiao火影 核心资源...';
     const [defaultSettings, rosterData, animTimelines] = await Promise.all([
       loadJson('data/settings.json'),
       loadJson('data/roster.json'),
