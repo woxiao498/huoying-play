@@ -9912,22 +9912,57 @@ function checkFrame(frame) {
 
 const DUEL_RELAY = 'wss://woxiao-duel-604.woxiao604.workers.dev';
 const SG_RELAY = 'wss://woxiao-duel-604.onrender.com';
+const P2P_ICE_SERVERS = [
+  { urls: 'stun:stun.miwifi.com:3478' },
+  { urls: 'stun:stun.chat.bilibili.com:3478' },
+  { urls: 'stun:stun.qq.com:3478' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:stun.l.google.com:19302' },
+];
 class OnlineDuel {
   constructor(game) {
     this.game = game;
     this.dialog = $('netDialog');
     this.endpoint=(location.protocol==='file:' && window.__TEST_RELAY__) || DUEL_RELAY;
     this.sgEndpoint=(location.protocol==='file:' && window.__TEST_RELAY__) || SG_RELAY;
-    $('netRoute').value=this.sgEndpoint?'sg':'relay';
+    $('netRoute').value=this.endpoint?'relay':'sg';
     $('netSG').disabled=!this.sgEndpoint;
     $('netRoute').disabled=!this.endpoint;
     this.events=[];
+    this.pending=[];
+    this.history=[];
+    this.p2pPc=null;
+    this.dc=null;
+    this.p2pActive=false;
+    this.p2pTrying=false;
+    this.hadP2p=false;
+    this.p2pGen=0;
+    this.pendingIce=[];
+    this.canSig=false;
+    this.matchGen=0;
+    this.enqueuedFrame=0;
+    this.enqueuedPair=null;
+    this.stepQueue=[];
+    this.futureSteps=new Map();
+    this.fullHistory=[];
+    this.keyHistory=[];
+    this.guestAccum=0;
+    this.lastReqAt=-Infinity;
+    this.lastKeyResend=-Infinity;
+    this.kaTick=0;
+    this._flushScheduled=false;
     game.input.onReset = () => { this.events.length=0; };
     game.input.onLocalPress = action => {
       if (!this.guest || !this.connected || this.recovering || game.screen!=='battle') return;
       const index=NET_KEYS.indexOf(action);
-      if (index>=0 && this.events.length<64) this.events.push(index);
+      if (index>=0 && this.events.length<64) {
+        this.events.push(index);
+        this._scheduleSendControls();
+      }
     };
+    window.addEventListener('keyup', () => {
+      if (this.guest && this.connected && !this.recovering && game.screen==='battle') this._scheduleSendControls();
+    });
     $('netInvite').onclick = async () => {
       const url = new URL(location.href);
       url.search='';
@@ -9969,14 +10004,148 @@ class OnlineDuel {
     $('netStatus').textContent='好友邀请已填入，点击加入房间。';
     if (!this.dialog.open) this.dialog.showModal();
   }
+  _scheduleSendControls() {
+    if (this._flushScheduled || typeof queueMicrotask!=='function' || typeof window.requestAnimationFrame!=='function') return;
+    this._flushScheduled=true;
+    queueMicrotask(()=>{
+      this._flushScheduled=false;
+      if (this.guest && this.connected && !this.recovering && this.game.screen==='battle') this.sendControls();
+    });
+  }
+  closeP2P() {
+    this.p2pGen=(this.p2pGen||0)+1;
+    clearTimeout(this.p2pTimer);
+    this.p2pTimer=null;
+    this.p2pActive=false;
+    this.p2pTrying=false;
+    this.pendingIce=[];
+    const dc=this.dc; this.dc=null;
+    const pc=this.p2pPc; this.p2pPc=null;
+    if (dc) {
+      dc.onopen=dc.onclose=dc.onerror=dc.onmessage=null;
+      try { dc.close(); } catch {}
+    }
+    if (pc) {
+      pc.onicecandidate=pc.ondatachannel=pc.onconnectionstatechange=pc.oniceconnectionstatechange=null;
+      try { pc.close(); } catch {}
+    }
+  }
+  startP2P(wsSend) {
+    if (typeof RTCPeerConnection!=='function') return;
+    this.closeP2P();
+    const gen=++this.p2pGen;
+    this.p2pTrying=true;
+    if (this.game.screen==='select') this.label();
+    let pc;
+    try {
+      pc=this.p2pPc=new RTCPeerConnection({ iceServers: P2P_ICE_SERVERS });
+    } catch {
+      this.p2pTrying=false;
+      if (this.game.screen==='select') this.label();
+      return;
+    }
+    const active=()=>this.p2pGen===gen && this.p2pPc===pc && this.connected;
+    const dropP2p=()=>{
+      if (!active()) return;
+      const wasActive=this.p2pActive;
+      this.closeP2P();
+      if (this.game.screen==='select') this.label();
+      if (wasActive && !this.guest && this.game.screen==='battle' && !this.recovering && !this.game.match.matchOver) {
+        this._sendStepBatch(Math.max(0,this.frame-12),true);
+      }
+      if (wasActive && this.game.screen==='battle' && this.conn?.open) {
+        this.conn.send(['ping',performance.now(),'relay']);
+      }
+    };
+    const bindDc=ch=>{
+      if (!active()) return;
+      this.dc=ch;
+      ch.onopen=()=>{
+        if (!active()) return;
+        clearTimeout(this.p2pTimer);
+        this.p2pActive=true;
+        this.hadP2p=true;
+        this.p2pTrying=false;
+        if (this.game.screen==='select') this.label();
+        try { ch.send(JSON.stringify(['ping',performance.now(),'p2p'])); } catch {}
+      };
+      ch.onclose=dropP2p;
+      ch.onerror=dropP2p;
+      ch.onmessage=e=>{
+        if (!active() || typeof e.data!=='string') return;
+        this.last=Date.now();
+        try { this.receive(JSON.parse(e.data),true); }
+        catch(err) { console.warn('P2P消息错误',err); dropP2p(); }
+      };
+    };
+    pc.onicecandidate=e=>{
+      if (active() && e.candidate) wsSend(['sig','ice',e.candidate.toJSON()]);
+    };
+    pc.onconnectionstatechange=()=>{
+      if (active() && ['failed','closed'].includes(pc.connectionState)) dropP2p();
+    };
+    pc.oniceconnectionstatechange=()=>{
+      if (active() && pc.iceConnectionState==='failed') dropP2p();
+    };
+    this.p2pTimer=setTimeout(()=>{
+      if (active() && !this.p2pActive) dropP2p();
+    },6000);
+    if (!this.guest) {
+      bindDc(pc.createDataChannel('duel-udp',{ ordered:false, maxRetransmits:0 }));
+      pc.createOffer()
+        .then(offer=>active()?pc.setLocalDescription(offer):null)
+        .then(()=>{ if (active() && pc.localDescription) wsSend(['sig','offer',pc.localDescription.toJSON()]); })
+        .catch(dropP2p);
+    } else {
+      pc.ondatachannel=e=>{ if (active()) bindDc(e.channel); };
+    }
+  }
+  handleSig(kind,payload,wsSend) {
+    const pc=this.p2pPc, gen=this.p2pGen;
+    if (!pc || !this.canSig || !payload) return;
+    const active=()=>this.p2pGen===gen && this.p2pPc===pc && this.connected;
+    const flushIce=async ()=>{
+      while (active() && pc.remoteDescription && this.pendingIce.length) {
+        try { await pc.addIceCandidate(this.pendingIce.shift()); } catch {}
+      }
+    };
+    if (kind==='offer' && this.guest) {
+      pc.setRemoteDescription(payload)
+        .then(()=>flushIce())
+        .then(()=>active()?pc.createAnswer():null)
+        .then(ans=>ans && active()?pc.setLocalDescription(ans):null)
+        .then(()=>{ if (active() && pc.localDescription) wsSend(['sig','answer',pc.localDescription.toJSON()]); })
+        .catch(()=>{ if (active()) this.closeP2P(); });
+    } else if (kind==='answer' && !this.guest) {
+      pc.setRemoteDescription(payload)
+        .then(()=>flushIce())
+        .catch(()=>{ if (active()) this.closeP2P(); });
+    } else if (kind==='ice') {
+      if (pc.remoteDescription) pc.addIceCandidate(payload).catch(()=>{});
+      else if (this.pendingIce.length<64) this.pendingIce.push(payload);
+    }
+  }
   leave() {
     const peer = this.peer;
     const notify = this.conn?.open;
     if (notify) this.conn.send(['bye']);
+    this.closeP2P();
+    this.canSig=false;
+    this.hadP2p=false;
     this.remoteId=null;
     this.recovering=false;
     this.pending=[];
     this.history=[];
+    this.fullHistory=[];
+    this.keyHistory=[];
+    this.stepQueue=[];
+    this.futureSteps.clear();
+    this.enqueuedFrame=0;
+    this.enqueuedPair=null;
+    this.guestAccum=0;
+    this.lastReqAt=-Infinity;
+    this.lastKeyResend=-Infinity;
+    this.kaTick=0;
     $('netInvite').hidden=true;
     $('btnResultRematch').disabled=false;
     $('btnResultRematch').textContent='再来一局';
@@ -10021,6 +10190,7 @@ class OnlineDuel {
     };
     const fail=msg=>{if(this.peer===peer)this.fail(msg)};
     const lost=()=>{
+      this.closeP2P();
       if (this.game.screen!=='battle') return fail('好友断开了连接，请重新建房。');
       this.recovering=true;
       this.game.input.clearAll();
@@ -10034,19 +10204,19 @@ class OnlineDuel {
       } catch {
         return fail('浏览器无法启动 WebSocket，请用系统浏览器打开。');
       }
-      if (!this.connected) $('netStatus').textContent=(coldStart?'正在唤醒中继，首次可能需要约一分钟…':'正在连接公网中继…')+(retries?' 第 '+retries+' 次重试':'');
+      if (!this.connected) $('netStatus').textContent=(coldStart?'正在唤醒中继，首次可能需要约一分钟…':'正在连接公网信令…')+(retries?' 第 '+retries+' 次重试':'');
       const active=()=>this.peer===peer && peer.socket===socket;
       const conn=this.conn={
         get open(){return socket.readyState===1},
         dataChannel:socket,
         send:msg=>{if(active()&&conn.open)socket.send(JSON.stringify(msg))},
-        close:()=>socket.close()
+        close:()=>{this.closeP2P();socket.close()}
       };
       socket.onopen=()=>{
         if(!active())return;
         opened=true;
         if (!this.connected) $('netStatus').textContent=host?'已连接，正在创建房间…':'已连接，正在核对房间码…';
-        conn.send(['hello',key,this.connected]);
+        conn.send(['hello',key,this.connected,'p2p']);
       };
       socket.onclose=()=>{
         if(!active())return;
@@ -10071,15 +10241,25 @@ class OnlineDuel {
               $('netStatus').textContent='房间码 '+code.toUpperCase()+' · 等待好友加入';
               return;
             case 'paired':
+              this.canSig=msg[1]==='sig';
               if(host){conn.send(['mode',mode]);this.select(mode)}
+              if(this.canSig && host) this.startP2P(m=>conn.send(m));
               return;
             case 'waiting':return;
             case 'lost':return lost();
             case 'back':
+              this.canSig=msg[1]==='sig';
               this.recovering=true;
-              if(!host)conn.send(['resume',this.frame]);
+              if(!host) {
+                this.flushStepQueue();
+                conn.send(['resume',this.frame]);
+              }
+              if(this.canSig) this.startP2P(m=>conn.send(m));
               return;
-            default:this.receive(msg);
+            case 'sig':
+              if(this.canSig) this.handleSig(msg[1],msg[2],m=>conn.send(m));
+              return;
+            default:this.receive(msg,false);
           }
         }catch(err){console.warn('联机消息错误',err);fail('数据校验失败，请双方刷新后重试。')}
       };
@@ -10091,7 +10271,12 @@ class OnlineDuel {
         return fail(explain());
       if(!this.connected||this.recovering)return;
       if(age>4500 && this.conn?.open){this.conn.close();return}
-      this.conn?.send(['ping',performance.now()]);
+      if(this.p2pActive && this.dc?.readyState==='open'){
+        try { this.dc.send(JSON.stringify(['ping',performance.now(),'p2p'])); } catch {}
+        if(++this.kaTick%10===0) this.conn?.send(['ping',0,'ka']);
+      } else {
+        this.conn?.send(['ping',performance.now(),'relay']);
+      }
       if(age>1800)this.status('网络波动 · 等待好友',true);
     },1000);
     dial();
@@ -10118,7 +10303,9 @@ class OnlineDuel {
     if($('netRoute').value==='relay') return this.connectRelay(mode,code,this.endpoint);
     if (!window.Peer) return this.fail('直连组件未加载，请刷新后重试。');
     const id = 'duel-v2-' + code;
-    const peer = this.peer = new Peer(mode ? id : 'guest-' + crypto.getRandomValues(new Uint32Array(3)).join('-'));
+    const peer = this.peer = new Peer(mode ? id : 'guest-' + crypto.getRandomValues(new Uint32Array(3)).join('-'), {
+      config: { iceServers: P2P_ICE_SERVERS }
+    });
     const fail = msg => { if (this.peer === peer) this.fail(msg); };
     const bind = c => {
       if (this.conn || peer !== this.peer || (this.remoteId && c.peer !== this.remoteId)) {
@@ -10140,7 +10327,7 @@ class OnlineDuel {
         if (peer !== this.peer || this.conn !== c) return;
         this.remoteId = c.peer;
         if (this.recovering) {
-          if (this.guest) c.send(['resume',this.frame]);
+          if (this.guest) { this.flushStepQueue(); c.send(['resume',this.frame]); }
           return;
         }
         this.last = Date.now();
@@ -10152,7 +10339,7 @@ class OnlineDuel {
       c.on('data', data => {
         if (peer !== this.peer || this.conn !== c) return;
         this.last = Date.now();
-        try { this.receive(data); } catch (err) {
+        try { this.receive(data,false); } catch (err) {
           console.warn('联机数据错误',err);
           fail('双方版本或数据不一致，请重新建房。');
         }
@@ -10208,7 +10395,7 @@ class OnlineDuel {
         if (this.guest && !this.conn && Date.now()>=this.retryAt && !peer.disconnected) dial();
         return;
       }
-      if (this.conn?.open) this.conn.send(['ping',performance.now()]);
+      if (this.conn?.open) this.conn.send(['ping',performance.now(),'p2p']);
       if (age>1800) this.status('网络波动 · 等待好友',true);
     },1000);
   }
@@ -10227,8 +10414,9 @@ class OnlineDuel {
     this.label();
   }
   label() {
+    const link = this.p2pActive ? ' · P2P直连' : this.p2pTrying ? ' · P2P打洞中' : '';
     $('netInfo').textContent = this.game.mode.slice(0,3) + (this.guest ? ' · 你是 2P（右）' : ' · 你是 1P（左）') +
-      (this.otherReady ? ' · 对方已准备' : ' · 对方选人中');
+      link + (this.otherReady ? ' · 对方已准备' : ' · 对方选人中');
     $('p2ColTitle').textContent = '2P 出战阵容';
   }
   share() {
@@ -10256,11 +10444,18 @@ class OnlineDuel {
     $('netStats').classList.toggle('warn',warn);
   }
   start() {
-    this.frame = this.seq = this.ack = this.previous = 0;
-    this.lastHeld=this.lastKeys=0;
+    this.matchGen = (this.matchGen || 0) + 1;
+    this.frame = this.enqueuedFrame = this.seq = this.ack = this.previous = 0;
+    this.lastHeld=this.lastKeys=this.guestAccum=0;
+    this.lastReqAt=this.lastKeyResend=-Infinity;
     this.history = [];
+    this.fullHistory = [];
+    this.keyHistory = [];
+    this.stepQueue = [];
+    this.futureSteps.clear();
     this.pending = [];
-    this.lastPair = null;
+    this.lastPair = this.enqueuedPair = null;
+    this.hadP2p = this.p2pActive;
     this.wantsAgain = this.otherAgain = false;
     $('btnResultRematch').disabled = false;
     $('btnResultRematch').textContent = '再来一局';
@@ -10280,32 +10475,142 @@ class OnlineDuel {
       this.start();
     }
   }
-  receive([op,a,b,c,d,e]) {
+  _requestMissingFrames() {
+    const now = performance.now();
+    if (now - this.lastReqAt < 60) return;
+    this.lastReqAt = now;
+    if (this.p2pActive && this.dc?.readyState === 'open') {
+      try { this.dc.send(JSON.stringify(['req', this.matchGen, this.enqueuedFrame])); return; } catch {}
+    }
+    if (this.canSig && this.conn?.open) this.conn.send(['req', this.enqueuedFrame]);
+  }
+  _sendStepBatch(fromFrame, viaWs = false) {
+    const slice = this.fullHistory.filter(h => h.frame > fromFrame).slice(0, 24);
+    if (!slice.length) return;
+    if (viaWs) {
+      for (let i = 0; i < slice.length; i++) {
+        const h = slice[i];
+        this.conn?.send(i === 0 ? ['step', h.frame, h.ack, h.pair[0], h.pair[1], h.digest] : h.msg);
+      }
+      return;
+    }
+    if (!this.p2pActive || this.dc?.readyState !== 'open') return;
+    const batch = slice.map((h, i) => i === 0
+      ? [h.frame, h.ack, h.pair[0], h.pair[1], h.digest]
+      : [h.frame, h.ack, h.msg[3], h.msg[4], h.digest]);
+    try { this.dc.send(JSON.stringify(['sb', this.matchGen, batch])); } catch {}
+  }
+  _enqueueStep(frame, ack, c, d, digest, allowGap) {
+    if (this.game.match.matchOver) return;
+    if (!Number.isInteger(frame) || frame < 1) throw Error('invalid step');
+    if (frame <= this.enqueuedFrame) return;
+    if (!Number.isInteger(ack) || ack < this.ack || ack > this.seq) throw Error('frame gap');
+    if (c !== null && (!checkFrame(c) || !checkFrame(d))) throw Error('invalid step');
+    if (frame > this.enqueuedFrame + 1) {
+      if (!allowGap && !this.hadP2p) throw Error('frame gap');
+      if (this.futureSteps.size < 90) this.futureSteps.set(frame, { frame, ack, c, d, digest });
+      this._requestMissingFrames();
+      return;
+    }
+    let cur = { frame, ack, c, d, digest };
+    while (cur) {
+      const pair = cur.c === null ? this.enqueuedPair : [cur.c, cur.d];
+      if (!pair) throw Error('missing frame');
+      this.enqueuedFrame = cur.frame;
+      this.enqueuedPair = pair;
+      if (cur.ack > this.ack) this.ack = cur.ack;
+      while (this.pending.length && this.pending[0].seq <= this.ack) this.pending.shift();
+      while (this.keyHistory.length && this.keyHistory[0][0] <= this.ack) this.keyHistory.shift();
+      this.stepQueue.push({ frame: cur.frame, pair, digest: cur.digest });
+      const nextNum = this.enqueuedFrame + 1;
+      cur = this.futureSteps.get(nextNum) || null;
+      if (cur) this.futureSteps.delete(nextNum);
+    }
+  }
+  _applyQueuedStep(item) {
+    const g = this.game;
+    if (!item || g.match.matchOver) { this.stepQueue.length = 0; return false; }
+    this.frame = item.frame;
+    this.lastPair = item.pair;
+    g._fixedStep(WORLD.FIXED_DT, item.pair.map(unpackInput));
+    if (item.digest && item.digest !== battleDigest(g)) {
+      this.fail('双方状态不同步，请重新建房。');
+      return false;
+    }
+    return true;
+  }
+  flushStepQueue() {
+    while (this.stepQueue.length) {
+      if (!this._applyQueuedStep(this.stepQueue.shift())) break;
+    }
+  }
+  guestTick(dt) {
+    if (!this.guest || !this.connected || this.recovering || this.game.match.matchOver) return;
+    const q = this.stepQueue;
+    if (!q.length) {
+      this.guestAccum = 0;
+      if (this.futureSteps.size) this._requestMissingFrames();
+      return;
+    }
+    if (q.length === 1) {
+      this.guestAccum = 0;
+      this._applyQueuedStep(q.shift());
+      return;
+    }
+    this.guestAccum = Math.min((this.guestAccum || 0) + dt, WORLD.FIXED_DT * 4);
+    const maxBurst = q.length > 12 ? 4 : q.length > 5 ? 3 : 2;
+    let ran = 0;
+    while (q.length && ran < maxBurst && (ran === 0 || this.guestAccum >= WORLD.FIXED_DT || q.length >= 2)) {
+      if (this.guestAccum >= WORLD.FIXED_DT) this.guestAccum -= WORLD.FIXED_DT;
+      if (!this._applyQueuedStep(q.shift())) break;
+      ran++;
+    }
+  }
+  receive([op,a,b,c,d,e], fromP2p = false) {
     const g = this.game;
     if (op === 'bye') return this.fail('好友已离开房间。');
-    if (op === 'mode' && this.guest && !this.connected) return this.select(a);
+    if (op === 'mode' && this.guest && !this.connected) {
+      this.select(a);
+      if (this.canSig && this.conn?.open) this.startP2P(m => this.conn.send(m));
+      return;
+    }
     if (!this.connected) return;
     if (op==='resume' && !this.guest && this.recovering) {
-      if (!Number.isInteger(a) || a>this.frame || a<this.frame-this.history.length)
+      if (!Number.isInteger(a) || a>this.frame || a<this.frame-this.fullHistory.length)
         return this.fail('缺失帧过多，请重新建房。');
-      for (const message of this.history) if (message[1]>a) this.conn.send(message);
+      const missing = this.fullHistory.filter(h => h.frame > a);
+      for (let i = 0; i < missing.length; i++) {
+        const h = missing[i];
+        this.conn.send(i === 0 ? ['step', h.frame, h.ack, h.pair[0], h.pair[1], h.digest] : h.msg);
+      }
       this.conn.send(['resumed',this.frame,battleDigest(g)]);
       this.recovering=false;
       this.status('已恢复连接');
       return;
     }
     if (op==='resumed' && this.guest && this.recovering) {
+      this.flushStepQueue();
       if (this.frame!==a || b!==battleDigest(g)) return this.fail('恢复校验失败，请重新建房。');
       this.recovering=false;
       this.previous=-1;
       this.pending=[];
+      this.keyHistory=[];
+      this.futureSteps.clear();
       this.status('已恢复连接');
       return;
     }
-    if (op==='ping' && Number.isFinite(a)) return this.conn.send(['pong',a]);
+    if (op==='ping' && Number.isFinite(a)) {
+      if (a === 0) { this.conn?.send(['pong', 0, 'ka']); return; }
+      if (fromP2p && this.dc?.readyState === 'open') {
+        try { this.dc.send(JSON.stringify(['pong', a, 'p2p'])); return; } catch {}
+      }
+      return this.conn.send(['pong', a, b || 'relay']);
+    }
     if (op==='pong' && Number.isFinite(a)) {
-      const rtt = Math.round(performance.now()-a);
-      this.status((this.guest?'2P':'1P')+' · '+rtt+' ms',rtt>120);
+      if (a === 0) return;
+      const rtt = Math.max(0, Math.round(performance.now()-a));
+      const tag = (fromP2p || b === 'p2p') ? 'P2P直连' : '中继';
+      this.status((this.guest?'2P':'1P')+' · '+tag+' · '+rtt+' ms',rtt>120);
       return;
     }
     if (g.screen === 'select') {
@@ -10334,18 +10639,35 @@ class OnlineDuel {
       applyRemoteKeys(g.input,b,c);
       this.ack=a;
       this.lastKeys=performance.now();
+      return;
+    }
+    if (op==='kb' && !this.guest && fromP2p && a===this.matchGen && Array.isArray(b) && b.length<=12) {
+      for (const item of b) {
+        if (!Array.isArray(item) || item.length!==3) continue;
+        const [seq, held, ev] = item;
+        if (Number.isSafeInteger(seq) && seq>this.ack) {
+          applyRemoteKeys(g.input,held,ev);
+          this.ack=seq;
+          this.lastKeys=performance.now();
+        }
+      }
+      return;
+    }
+    if (op==='req' && !this.guest && !g.match.matchOver) {
+      if (fromP2p && a===this.matchGen && Number.isInteger(b)) this._sendStepBatch(b, false);
+      else if (!fromP2p && Number.isInteger(a)) this._sendStepBatch(a, true);
+      return;
+    }
+    if (op==='sb' && this.guest && fromP2p && a===this.matchGen && Array.isArray(b) && b.length<=32 && !g.match.matchOver) {
+      for (const item of b) {
+        if (!Array.isArray(item) || item.length!==5) continue;
+        this._enqueueStep(item[0], item[1], item[2], item[3], item[4], true);
+      }
+      return;
     }
     if (op==='step' && this.guest && !g.match.matchOver) {
-      if (a!==this.frame+1 || !Number.isInteger(b) || b<this.ack || b>this.seq) throw Error('frame gap');
-      if (c!==null && (!checkFrame(c) || !checkFrame(d))) throw Error('invalid step');
-      const pair = c===null ? this.lastPair : [c,d];
-      if (!pair) throw Error('missing frame');
-      this.frame=a;
-      this.ack=b;
-      this.lastPair=pair;
-      while (this.pending.length && this.pending[0].seq<=b) this.pending.shift();
-      g._fixedStep(WORLD.FIXED_DT,pair.map(unpackInput));
-      if (e && e!==battleDigest(g)) this.fail('双方状态不同步，请重新建房。');
+      this._enqueueStep(a, b, c, d, e, this.recovering);
+      if (this.recovering) this.flushStepQueue();
     }
   }
   signature() {
@@ -10356,10 +10678,25 @@ class OnlineDuel {
     if (this.recovering || !this.conn?.open || this.game.match.matchOver) return;
     const p = this.game.input.pollPlayer('p1');
     const packet = packInput(p), held = packet[0], now = performance.now();
-    if (held!==this.previous || this.events.length || (held && now-this.lastHeld>180)) {
+    const useUdp = this.p2pActive && this.dc?.readyState === 'open';
+    const keepaliveMs = useUdp ? 120 : 180;
+    if (held!==this.previous || this.events.length || (held && now-this.lastHeld>keepaliveMs)) {
       this.lastHeld=now;
-      this.conn.send(['keys',++this.seq,held,this.events.splice(0)]);
+      const ev = this.events.splice(0);
+      const seq = ++this.seq;
       this.previous=held;
+      this.keyHistory.push([seq, held, ev]);
+      if (this.keyHistory.length>12) this.keyHistory.shift();
+      if (useUdp) {
+        this.lastKeyResend=now;
+        try { this.dc.send(JSON.stringify(['kb', this.matchGen, this.keyHistory.slice(-6)])); }
+        catch { this.conn.send(['keys', seq, held, ev]); }
+      } else {
+        this.conn.send(['keys', seq, held, ev]);
+      }
+    } else if (useUdp && this.keyHistory.length && now-this.lastKeyResend>30) {
+      this.lastKeyResend=now;
+      try { this.dc.send(JSON.stringify(['kb', this.matchGen, this.keyHistory.slice(-6)])); } catch {}
     }
     if (this.seq>this.ack) {
       this.pending.push({seq:this.seq,packet,time:now});
@@ -10394,7 +10731,9 @@ class OnlineDuel {
     const g = this.game;
     if (g.match.matchOver || this.recovering || !this.conn?.open || Date.now()-this.last>1800) return;
     if (performance.now()-this.lastKeys>600) g.input.virtualHeld.p2.clear();
-    if (this.conn.dataChannel?.bufferedAmount>65536) return;
+    const useUdp = this.p2pActive && this.dc?.readyState === 'open';
+    const activeCh = useUdp ? this.dc : this.conn.dataChannel;
+    if (activeCh?.bufferedAmount>65536) return;
     const inputs = ['p1','p2'].map(side=>g.input.pollPlayer(side));
     const pair = inputs.map(packInput);
     const same=this.lastPair && pair.every((row,i)=>row.every((v,j)=>v===this.lastPair[i][j]));
@@ -10405,7 +10744,18 @@ class OnlineDuel {
     const msg=['step',this.frame,this.ack,same?null:pair[0],same?null:pair[1],digest];
     this.history.push(msg);
     if (this.history.length>300) this.history.shift();
-    this.conn.send(msg);
+    this.fullHistory.push({ frame: this.frame, ack: this.ack, pair, digest, msg });
+    if (this.fullHistory.length>300) this.fullHistory.shift();
+    if (useUdp) {
+      const recent = this.fullHistory.slice(-5);
+      const batch = recent.map((h, i) => i === 0
+        ? [h.frame, h.ack, h.pair[0], h.pair[1], h.digest]
+        : [h.frame, h.ack, h.msg[3], h.msg[4], h.digest]);
+      try { this.dc.send(JSON.stringify(['sb', this.matchGen, batch])); }
+      catch { this.conn.send(msg); }
+    } else {
+      this.conn.send(msg);
+    }
   }
 }
 
@@ -11859,6 +12209,7 @@ class GameController {
 
     if (this.online.guest) {
       this.online.sendControls();
+      this.online.guestTick(dt);
     } else if (!this.paused) {
       this._accum += dt;
       while (this._accum >= WORLD.FIXED_DT) {
