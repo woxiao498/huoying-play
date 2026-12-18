@@ -9907,12 +9907,7 @@ class OnlineDuel {
         $('netStatus').textContent='邀请链接已复制，发给好友即可。';
       } catch { $('netStatus').textContent=url.href; }
     };
-    const invite=location.hash.match(/^#room=([a-f0-9]{8})$/i);
-    if (invite) {
-      $('netCode').value=invite[1];
-      $('netStatus').textContent='好友邀请已填入，点击加入房间。';
-      this.dialog.showModal();
-    }
+    window.addEventListener('hashchange',()=>this.openInvite());
 
     $('netOpen').onclick = () => {
       game.assets.unlockAudio();
@@ -9933,6 +9928,13 @@ class OnlineDuel {
       if (this.connected && this.conn?.open && e.composedPath().some(el => this.cols.includes(el)) && !this.locked) this.share();
     });
     window.addEventListener('pagehide', () => { if (this.peer) game.goTitle(); });
+  }
+  openInvite() {
+    const invite=location.hash.match(/^#room=([a-f0-9]{8})$/i);
+    if (!invite || this.peer || this.game.screen!=='title') return;
+    $('netCode').value=invite[1];
+    $('netStatus').textContent='好友邀请已填入，点击加入房间。';
+    if (!this.dialog.open) this.dialog.showModal();
   }
   leave() {
     const peer = this.peer;
@@ -11833,6 +11835,7 @@ async function boot() {
     ui.attachGame(game);
     game.online = new OnlineDuel(game);
     game.start();
+    game.online.openInvite();
 
     // Auto-switch to mobile wheel HUD if resized into mobile portrait/landscape
     const onResize = () => {
