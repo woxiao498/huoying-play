@@ -8606,6 +8606,7 @@ class GameRenderer {
       spd: 580 + (i % 5) * 90,
     }));
     this.titleTime = 0;
+    this.titleMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     this.flashCanvas = document.createElement('canvas');
     this.flashCanvas.width = 512;
     this.flashCanvas.height = 512;
@@ -8649,10 +8650,32 @@ class GameRenderer {
       ctx.fillRect(0, 0, W, H);
     }
 
-    // Subtle dark gradient on left for crisp readable menu buttons
-    const mask = ctx.createLinearGradient(0, 0, W * 0.62, 0);
+    if (!this.titleMotion.matches) {
+      const t = this.titleTime;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(189,205,230,0.19)';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      for (const drop of this.rainDrops) {
+        const y = (drop.y + t * drop.spd) % (H + 40) - 40;
+        const x = (drop.x + y * 0.32 + W) % W;
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + drop.len * 0.32, y + drop.len);
+      }
+      ctx.stroke();
+      ctx.fillStyle = '#f35527';
+      for (let i = 0; i < 26; i++) {
+        const phase = (i * 0.617 + t * (0.1 + i % 4 * 0.03)) % 1;
+        const x = (i * 313 + phase * 55 + 9 * Math.sin(t * 2 + i)) % W;
+        ctx.globalAlpha = Math.sin(phase * Math.PI) * 0.68;
+        ctx.fillRect(x, H - phase * (95 + i % 6 * 27), 1.5 + i % 2, 2 + i % 3);
+      }
+      ctx.restore();
+    }
+
+    const mask = ctx.createLinearGradient(0, 0, W * 0.49, 0);
     mask.addColorStop(0, 'rgba(6, 9, 18, 0.82)');
-    mask.addColorStop(0.65, 'rgba(6, 9, 18, 0.42)');
+    mask.addColorStop(0.55, 'rgba(6, 9, 18, 0.52)');
     mask.addColorStop(1, 'rgba(6, 9, 18, 0.0)');
     ctx.fillStyle = mask;
     ctx.fillRect(0, 0, W, H);
@@ -10438,8 +10461,9 @@ class UIManager {
   setLoadingProgress(done, total) {
     const el = $('loadingStatus');
     if (!el) return;
+    el.classList.toggle('ready', done >= total);
     if (done >= total) {
-      el.textContent = `资源就绪 (${this.assets.stats.imagesLoaded} 图 · ${this.assets.stats.audioLoaded} 音频)`;
+      el.textContent = '资源就绪';
     } else {
       el.textContent = `正在加载资源 ${Math.round((done / Math.max(1, total)) * 100)}%...`;
     }
@@ -10588,11 +10612,11 @@ class UIManager {
     const updateOrientationMode = () => {
       const w = window.innerWidth;
       const h = window.innerHeight;
-      const isPortrait = h > w;
       const shortSide = Math.min(w, h);
       const isTouch = (navigator.maxTouchPoints || 0) > 0;
-      const isMobileCompact = isPortrait || shortSide <= 560 || (isTouch && shortSide <= 760);
-      document.body.classList.toggle('force-landscape', isPortrait);
+      const forceLandscape = h > w && (isTouch || shortSide <= 560);
+      const isMobileCompact = forceLandscape || shortSide <= 560 || (isTouch && shortSide <= 760);
+      document.body.classList.toggle('force-landscape', forceLandscape);
       document.body.classList.toggle('mobile-compact', isMobileCompact);
       if (isMobileCompact && this.game && this.game.settings?.gameplay?.hudMode !== 'mobile' && !this._userToggledHud) {
         this.applyHudMode('mobile');
