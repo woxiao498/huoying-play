@@ -1264,7 +1264,41 @@ body.mobile-compact .kb-tag { display: none; }
 #netStats.warn {color:#ffce74}
 #netInvite[hidden] {display:none}
 #netInvite {display:block;margin:8px 0}
-#netStatus {display:block}
+#netStatus {display:block;overflow-wrap:anywhere}
+/* The modal and HUD are outside the rotated stage. */
+body.force-landscape #netDialog {
+  inset:50% auto auto 50%;
+  margin:0;
+  width:min(92vh,430px);
+  width:min(92dvh,430px);
+  max-width:none;
+  max-height:95vw;
+  transform:translate(-50%,-50%) rotate(90deg);
+}
+body.force-landscape :is(#netStats,#netExit) {
+  bottom:auto;
+  transform-origin:top left;
+  white-space:nowrap;
+}
+body.force-landscape #netStats {
+  left:5px;
+  top:6px;
+  transform:rotate(90deg) translateY(-100%);
+}
+body.force-landscape #netExit {
+  left:3px;
+  top:50%;
+  transform:rotate(90deg) translate(-50%,-100%);
+}
+@media (max-height:480px), (max-width:480px) {
+  #netDialog {padding:10px 14px;font-size:13px}
+  #netDialog h2 {font-size:18px}
+  #netDialog p {margin:5px 0;line-height:1.35}
+  #netDialog div {margin:6px 0;gap:6px}
+  #netDialog div>* {padding:8px 4px}
+  #netDialog .btn-chip {padding:6px 10px;font-size:13px}
+  #netInvite {margin:5px 0}
+}
 #netDialog button:disabled {opacity:.65}
 .netplay :is([data-mode-btn],#selectAiDiffWrap,#btnPause,#btnResultSelect) {display:none!important}
 .netplay .select-col[inert] {opacity:.65}
