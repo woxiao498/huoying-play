@@ -9888,12 +9888,15 @@ function checkFrame(frame) {
 }
 
 const DUEL_RELAY = 'wss://woxiao-duel-604.woxiao604.workers.dev';
+const SG_RELAY = 'wss://woxiao-duel-604.onrender.com';
 class OnlineDuel {
   constructor(game) {
     this.game = game;
     this.dialog = $('netDialog');
     this.endpoint=(location.protocol==='file:' && window.__TEST_RELAY__) || DUEL_RELAY;
-    $('netRoute').value=this.endpoint?'relay':'direct';
+    this.sgEndpoint=(location.protocol==='file:' && window.__TEST_RELAY__) || SG_RELAY;
+    $('netRoute').value=this.sgEndpoint?'sg':'relay';
+    $('netSG').disabled=!this.sgEndpoint;
     $('netRoute').disabled=!this.endpoint;
     this.events=[];
     game.input.onReset = () => { this.events.length=0; };
@@ -9905,7 +9908,8 @@ class OnlineDuel {
     $('netInvite').onclick = async () => {
       const url = new URL(location.href);
       url.search='';
-      url.hash=($('netRoute').value==='direct'?'direct=':'room=')+$('netCode').value;
+      const route=$('netRoute').value;
+      url.hash=(route==='relay'?'room':route)+'='+$('netCode').value;
       try {
         await navigator.clipboard.writeText(url.href);
         $('netStatus').textContent='邀请链接已复制，发给好友即可。';
@@ -9934,10 +9938,11 @@ class OnlineDuel {
     window.addEventListener('pagehide', () => { if (this.peer) game.goTitle(); });
   }
   openInvite() {
-    const invite=location.hash.match(/^#(room|direct)=([a-f0-9]{8})$/i);
+    const invite=location.hash.match(/^#(room|sg|direct)=([a-f0-9]{8})$/i);
     if (!invite || this.peer || this.game.screen!=='title') return;
     $('netCode').value=invite[2];
-    $('netRoute').value=this.endpoint && invite[1]!=='direct'?'relay':'direct';
+    const route=invite[1].toLowerCase();
+    $('netRoute').value=route==='room'?'relay':route;
     $('netStatus').textContent='好友邀请已填入，点击加入房间。';
     if (!this.dialog.open) this.dialog.showModal();
   }
@@ -9983,7 +9988,14 @@ class OnlineDuel {
       clearTimeout(peer.retry);
       peer.socket?.close();
     }};
-    let retries=0;
+    let retries=0, opened=false, created=false;
+    const coldStart=endpoint.endsWith('.onrender.com');
+    const explain=()=>{
+      if(this.connected) return '好友掉线超过 20 秒，请重新建房。';
+      if(created) return '房间等待已满 5 分钟，请重新创建。';
+      if(opened) return '已连接中继，但没收到房间确认。请双方刷新后重试。';
+      return '当前网络连不上公网中继。请双方切换到同一条备用线路后重新建房。';
+    };
     const fail=msg=>{if(this.peer===peer)this.fail(msg)};
     const lost=()=>{
       if (this.game.screen!=='battle') return fail('好友断开了连接，请重新建房。');
@@ -9993,7 +10005,13 @@ class OnlineDuel {
     };
     const dial=()=>{
       if (this.peer!==peer) return;
-      const socket=peer.socket=new WebSocket(endpoint+'/v3/'+code+'/'+(host?'host':'guest'));
+      let socket;
+      try {
+        socket=peer.socket=new WebSocket(endpoint+'/v3/'+code+'/'+(host?'host':'guest'));
+      } catch {
+        return fail('浏览器无法启动 WebSocket，请用系统浏览器打开。');
+      }
+      if (!this.connected) $('netStatus').textContent=(coldStart?'正在唤醒中继，首次可能需要约一分钟…':'正在连接公网中继…')+(retries?' 第 '+retries+' 次重试':'');
       const active=()=>this.peer===peer && peer.socket===socket;
       const conn=this.conn={
         get open(){return socket.readyState===1},
@@ -10001,13 +10019,19 @@ class OnlineDuel {
         send:msg=>{if(active()&&conn.open)socket.send(JSON.stringify(msg))},
         close:()=>socket.close()
       };
-      socket.onopen=()=>conn.send(['hello',key,this.connected]);
+      socket.onopen=()=>{
+        if(!active())return;
+        opened=true;
+        if (!this.connected) $('netStatus').textContent=host?'已连接，正在创建房间…':'已连接，正在核对房间码…';
+        conn.send(['hello',key,this.connected]);
+      };
       socket.onclose=()=>{
         if(!active())return;
         if(this.connected)lost();
         if(this.peer!==peer)return;
-        if(!this.connected && ++retries>2)return fail('连不上房间服务器，请检查网络或换用直连。');
-        peer.retry=setTimeout(dial,900);
+        if(created && !this.connected)return fail('等待时房间连接已中断，请重新建房。');
+        if(!this.connected && ++retries>(coldStart?10:2))return fail(explain());
+        peer.retry=setTimeout(dial,!this.connected&&coldStart?Math.min(10000,1500*retries):900);
       };
       socket.onmessage=event=>{
         if(!active())return;
@@ -10018,6 +10042,7 @@ class OnlineDuel {
             case 'error':
               return fail(({busy:'房间已满或房间码被占用。',missing:'房间不存在或已关闭。'})[msg[1]]||'连接被拒绝，请重新建房。');
             case 'created':
+              created=true;
               $('netCode').value=code.toUpperCase();
               $('netInvite').hidden=location.protocol!=='https:';
               $('netStatus').textContent='房间码 '+code.toUpperCase()+' · 等待好友加入';
@@ -10039,8 +10064,8 @@ class OnlineDuel {
     this.last=Date.now();
     this.watch=setInterval(()=>{
       const age=Date.now()-this.last;
-      if(age>(!this.connected && host && $('netCode').value ? 300000:20000))
-        return fail('连接超时，请重新建房。');
+      if(age>(!this.connected && created ? 300000 : this.connected ? 20000 : coldStart ? 90000 : 12000))
+        return fail(explain());
       if(!this.connected||this.recovering)return;
       if(age>4500 && this.conn?.open){this.conn.close();return}
       this.conn?.send(['ping',performance.now()]);
@@ -10063,7 +10088,11 @@ class OnlineDuel {
     $('netJoin').textContent = mode ? '选中房间码' : '加入房间';
     this.guest = !mode;
     $('netRoute').disabled=true;
-    if(this.endpoint && $('netRoute').value==='relay') return this.connectRelay(mode,code,this.endpoint);
+    if($('netRoute').value==='sg'){
+      if (!this.sgEndpoint) return this.fail('请刷新游戏后使用新加坡线路。');
+      return this.connectRelay(mode,code,this.sgEndpoint);
+    }
+    if($('netRoute').value==='relay') return this.connectRelay(mode,code,this.endpoint);
     if (!window.Peer) return this.fail('直连组件未加载，请刷新后重试。');
     const id = 'duel-v2-' + code;
     const peer = this.peer = new Peer(mode ? id : 'guest-' + crypto.getRandomValues(new Uint32Array(3)).join('-'));
