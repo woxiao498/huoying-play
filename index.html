@@ -7,7 +7,7 @@
 <meta name="author" content="原作 许沐沐XuMumu">
 <meta name="description" content="woxiao火影 好友对战版，支持 1v1 和 3v3 双人房间。">
 <link rel="icon" href="data:image/svg+xml,%3Csvg viewBox='0 0 32 32' fill='none'%3E%3Crect width='32' height='32' rx='6' fill='%23dc2626'/%3E%3Ccircle cx='16' cy='16' r='9' stroke='%23fde047' stroke-width='3'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="styles.css?v=duel32-ink1" />
+<link rel="stylesheet" href="styles.css?v=duel32-slim1-six1-slots" />
 </head>
 <body>
   <div id="appShell">
@@ -31,38 +31,33 @@
           <div class="title-stack">
             <button id="netOpen" type="button" class="btn-primary purple">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l5-5m-4-1 5 5m-3-2L19 3l2 0-1 4-11 10M20 20l-5-5m-1 4 5-5M10 9 5 3H3l1 4 4 4m6 3 3 3"/></svg>
-              好友联机<span>创建 / 加入房间</span>
+              好友联机<span>开房 / 加入</span>
             </button>
             <button id="btnTitleRanked" type="button" class="btn-primary ranked-btn">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l5 5 4-8 4 8 5-5-3 11H6zM6 20h12M12 11v2"/></svg>
-              排位赛<strong id="titleRankedBadge">超影 · 2400分</strong><span>冲击 4000</span>
+              排位赛<strong id="titleRankedBadge">超影 · 2400分</strong>
             </button>
             <button id="btnTitle3v3" type="button" class="btn-primary">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l4 7-4 7-4-7zM6 9l-4 7 4 6 3-5m9-8 4 7-4 6-3-5"/></svg>
-              3v3 决斗场<span>车轮实战</span>
+              3v3 车轮战
             </button>
             <button id="btnTitle1v1" type="button" class="btn-primary blue">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5l6 7-6 7V5zm16 0-6 7 6 7V5zM15 2 9 22"/></svg>
-              1v1 决斗场<span>双人同屏</span>
+              1v1 决斗场
             </button>
             <button id="btnTitleTrain" type="button" class="btn-primary purple">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6v17H9zM9 7H4v3h5m6 1h5v3h-5M6 21h12M9 13l6-3M9 16l6-3"/></svg>
-              演练模式<span>自由练习</span>
+              演练模式
             </button>
           </div>
         </div>
         <div class="title-bottom">
           <button id="btnTitleSettings" type="button" class="btn-secondary">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2h4l.6 3 2 .9 2.6-1.3 2 3.5L19 10v4l2.2 1.9-2 3.5-2.6-1.3-2 .9-.6 3h-4l-.6-3-2-.9-2.6 1.3-2-3.5L5 14v-4L2.8 8.1l2-3.5 2.6 1.3 2-.9z"/><circle cx="12" cy="12" r="3"/></svg>
-            系统设置<span>音效 · 键位 · 难度</span>
+            系统设置
           </button>
           <div class="title-hint">
-            <div class="title-roster">参战忍者
-              <img src="assets/ui/portrait_white_mask.webp" alt="">白面具
-              <img src="assets/ui/portrait_edo_tobirama.webp" alt="">扉间
-              <img src="assets/ui/portrait_taka_sasuke.webp" alt="">佐助
-            </div>
-            PC 操作 <kbd>WASD</kbd><kbd>J</kbd><kbd>U/I/O</kbd><kbd>K/L</kbd><kbd>Space</kbd>
+            <kbd>WASD</kbd><kbd>J</kbd><kbd>U/I/O</kbd><kbd>K/L</kbd><kbd>Space</kbd>
           </div>
         </div>
       </section>
@@ -71,7 +66,7 @@
       <section id="selectScreen" class="hidden">
         <div class="select-top">
           <div>
-            <h2 class="select-heading">选择阵容</h2>
+            <button type="button" class="btn-chip" id="stagePick" title="切换地图（联机由房主选择）">地图 · 决斗场 ›</button>
             
           </div>
           <div class="mode-strip">
@@ -84,62 +79,60 @@
           </div>
         </div>
 
-        <div class="stage-bar">
-          
-          <span id="netInfo">全角色 · 全通灵开放</span>
-          <div class="stage-right">
-            <span id="selectRankedBadge" class="ranked-pill hidden">排位段位：超影 · 2400/4000 (胜+100 / 负-50)</span>
-            <label id="selectAiDiffWrap" class="diff-label" for="selectAiDiff">人机强度:
-              <select id="selectAiDiff" class="ui-select">
-                <option value="0">简单</option>
-                <option value="1">普通</option>
-                <option value="2">困难</option>
-                <option value="3">超影</option>
-                <option value="4" selected>绝影·极智</option>
-              </select>
-            </label>
-          </div>
-        </div>
-
         <div class="select-cols">
           <div class="select-col">
-            <h3><span>1P 出战阵容</span></h3>
+            <h3><span>1P</span></h3>
             <div id="p1CharGrid" class="pick-grid"></div>
             <div id="p1LeadDesc" class="lead-desc"></div>
             <div class="sub-label">秘卷</div>
             <div id="p1ScrollGrid" class="mini-row four"></div>
-            <div class="sub-label">通灵 (每局3次 · 不可重复)</div>
-            <div id="p1SummonGrid" class="mini-row"></div>
+            <div class="sub-label">通灵</div>
+            <div id="p1SummonGrid" class="mini-row four"></div>
           </div>
 
           <div class="select-col">
-            <h3><span id="p2ColTitle">2P / 电脑人机阵容</span></h3>
+            <h3><span id="p2ColTitle">2P　对手</span></h3>
             <div id="p2SelectNormal">
               <div id="p2CharGrid" class="pick-grid"></div>
               <div id="p2LeadDesc" class="lead-desc"></div>
               <div class="sub-label">秘卷</div>
               <div id="p2ScrollGrid" class="mini-row four"></div>
-              <div class="sub-label">通灵 (每局3次 · 不可重复)</div>
-              <div id="p2SummonGrid" class="mini-row"></div>
+              <div class="sub-label">通灵</div>
+              <div id="p2SummonGrid" class="mini-row four"></div>
             </div>
             <div id="p2RankedLocked" class="ranked-locked-box hidden">
               <div class="ranked-lock-icon">⚔️</div>
-              <div id="p2RankedTierTitle" class="ranked-lock-title">排位赛神秘对手</div>
+              <div id="p2RankedTierTitle" class="ranked-lock-title">系统匹配</div>
               <div id="p2RankedTierSub" class="ranked-lock-sub">当前段位：超影 · 2400 / 4000 分</div>
-              <div class="ranked-lock-rules">
+              <details class="ranked-lock-rules"><summary>排位规则</summary>
                 <div>• 对手忍者、秘卷、通灵由系统自动匹配，玩家不可选择</div>
                 <div>• 人机智能每 +100 分阶梯强化，最高 4000 分</div>
                 <div>• 人机允许重复携带通灵（每局上限 3 次）</div>
                 <div>• 排位白面具固定携带专属「宇智波反弹」</div>
-                <div>• 胜一场 +100 分，负一场 -50 分</div>
-              </div>
+              </details>
             </div>
           </div>
         </div>
 
         <div class="select-foot">
-          <button id="btnSelectBack" type="button" class="btn-secondary">← 返回主界面</button>
-          <button id="btnStartDuel" type="button" class="btn-primary start-duel-btn">进入决斗场！</button>
+          <button id="btnSelectBack" type="button" class="btn-secondary">‹　返回</button>
+          <div class="stage-bar">
+
+            <span id="netInfo">全角色 · 全通灵开放</span>
+            <div class="stage-right">
+              <span id="selectRankedBadge" class="ranked-pill hidden">排位段位：超影 · 2400/4000 (胜+100 / 负-50)</span>
+              <label id="selectAiDiffWrap" class="diff-label" for="selectAiDiff">难度
+                <select id="selectAiDiff" class="ui-select">
+                  <option value="0">简单</option>
+                  <option value="1">普通</option>
+                  <option value="2">困难</option>
+                  <option value="3">超影</option>
+                  <option value="4" selected>绝影·极智</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <button id="btnStartDuel" type="button" class="btn-primary start-duel-btn">开战</button>
         </div>
       </section>
 
@@ -498,13 +491,13 @@
       }
     }, 3500);
   </script>
-  <script defer src="dist/game_data.js"></script>
+  <script defer src="dist/game_data.js?v=hit43"></script>
   <script defer src="vendor/peerjs.min.js"></script>
-  <script defer src="dist/game_bundle.js?v=duel34"></script>
+  <script defer src="dist/game_bundle.js?v=combat05"></script>
 <dialog id="netDialog" aria-labelledby="netHeading">
   <header><h2 id="netHeading">好友联机</h2><small>VER 1.0</small><button id="netClose" class="btn-chip">返回　×</button></header>
-  <p>原作 许沐沐XuMumu · 双方请使用同一版本，各用 1P 键位或触屏。<br>默认优先通过国内 STUN 尝试 P2P 低延迟直连，打不通自动走中继；房间码仅分享给好友，直连时对方可能看到你的 IP。</p>
-  <label>联机线路 <select class="ui-select" id="netRoute"><option value="relay">智能直连（国内P2P · 推荐）</option><option value="sg" id="netSG">新加坡中继（含P2P尝试）</option><option value="direct">好友直连（PeerJS 备用）</option></select></label>
+  <p>原作 许沐沐XuMumu · 请使用同一版本与线路。<br>直连可能向对方显示 IP，请只邀请好友。</p>
+  <label>联机线路 <select class="ui-select" id="netRoute"><option value="relay">Cloudflare（备用）</option><option value="sg" id="netSG">新加坡 · 优先直连</option><option value="direct">好友直连（备用）</option></select></label>
   <div class="net-create"><button id="netOne" class="btn-primary blue">创建 1v1</button><button id="netThree" class="btn-primary">创建 3v3</button></div>
   <div class="net-enter"><input id="netCode" aria-label="8 位房间码" placeholder="好友的 8 位房间码" maxlength="8" autocomplete="off" spellcheck="false"><button id="netJoin" class="btn-secondary">加入房间</button></div>
   <button id="netInvite" class="btn-chip" hidden>复制邀请链接</button>
