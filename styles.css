@@ -965,6 +965,16 @@ body:not(.netplay) #netInfo { display:none; }
 .fist-glyph { font-size: 32px; font-weight: 900; color: #fef08a; text-shadow: 0 2px 5px #000; pointer-events: none; }
 
 /* Inner tight arc around Attack: S1 (9 o'clock), S2 (10:30), Ult (12 o'clock) */
+#wheelBtnExtra {
+  right: 174px; bottom: 86px; width: 58px; height: 58px;
+  background: linear-gradient(145deg,#601819,#170f15); border: 2px solid #e2b866;
+  color: #ffe5ae; font: bold 15px system-ui;
+}
+#kitHint {
+  position: absolute; bottom: 9px; left: 50%; transform: translateX(-50%);
+  pointer-events: none; background: #0b0b12ce; border-left: 2px solid #c49750;
+  padding: 4px 10px; color: #f8d59a; font-size: 14px; white-space: nowrap;
+}
 #wheelBtnS1 { right: 108px; bottom: 10px; width: 64px; height: 64px; border-color: #e2e8f0; }
 #wheelBtnS2 { right: 92px; bottom: 84px; width: 64px; height: 64px; border-color: #e2e8f0; }
 #wheelBtnUlt { right: 16px; bottom: 110px; width: 66px; height: 66px; border-color: #fbbf24; overflow: hidden; }
