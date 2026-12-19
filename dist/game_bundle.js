@@ -10029,7 +10029,7 @@ class GameRenderer {
 
     // Full-screen Authentic 「奥义终结」 Finisher Animation (`显示奥义图` + Low-HP Mirror Shatter!)
     if (world.ultFinisher && !world.ultFinisher.done) {
-      this._drawUltFinisher(world.ultFinisher, W, H);
+      this._drawUltFinisher(world.ultFinisher, W, H, world.onlineMatch);
     }
   }
 
@@ -10156,7 +10156,7 @@ class GameRenderer {
     ctx.restore();
   }
 
-  _drawUltFinisher(fin, W, H) {
+  _drawUltFinisher(fin, W, H, onlineMatch) {
     const ctx = this.ctx;
     const t = fin.elapsed;
     const dur = fin.duration || 3.9;
@@ -10275,7 +10275,7 @@ class GameRenderer {
     if (t >= 0.85) {
       ctx.font = '700 13px "Microsoft YaHei", sans-serif';
       ctx.fillStyle = 'rgba(203, 213, 225, 0.8)';
-      ctx.fillText('按 空格 / 攻击键 跳过', W * 0.5, H - 18);
+      ctx.fillText(onlineMatch ? '联机演出中 · 房主可按空格或攻击键跳过' : '按 空格 / 攻击键 跳过', W * 0.5, H - 18);
     }
 
     // Initial white impact flash fade
@@ -10525,7 +10525,8 @@ function battleDigest(game) {
     ...Object.values(p.cd).map(quant)];
   return JSON.stringify([m.round,m.p1Idx,m.p2Idx,m.matchOver,m.pendingWinnerSlot,
     quant(w.roundTimer),w.isFighting,w.rng.state(),w.hitboxes.length,w.effects.length,
-    fighter(game.p1),fighter(game.p2)]);
+    fighter(game.p1),fighter(game.p2),quant(m.roundEndingTimer||0),
+    w.ultFinisher ? [quant(w.ultFinisher.elapsed),quant(w.ultFinisher.duration),!!w.ultFinisher.done] : null]);
 }
 
 // Compact the ordered series of presses separately from the final held state.
@@ -10560,7 +10561,7 @@ const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
-const DUEL_RULES = 'combat05-actions1';
+const DUEL_RULES = 'combat06-actions1';
 class OnlineDuel {
   constructor(game) {
     this.game = game;
@@ -10583,7 +10584,8 @@ class OnlineDuel {
     this.pendingIce=[];
     this.canSig=false;
     this.matchGen=0;
-    this.enqueuedFrame=0;
+    this.enqueuedFrame=this.highestSeen=0;
+    this.lastReliableReq=null;
     this.enqueuedPair=null;
     this.stepQueue=[];
     this.futureSteps=new Map();
@@ -10810,7 +10812,8 @@ class OnlineDuel {
     this.futureKeys.clear();
     this.gapSince=null;
     this.futureSteps.clear();
-    this.enqueuedFrame=0;
+    this.enqueuedFrame=this.highestSeen=0;
+    this.lastReliableReq=null;
     this.enqueuedPair=null;
     this.guestAccum=0;
     this.lastReqAt=-Infinity;
@@ -11151,6 +11154,10 @@ class OnlineDuel {
   }
   start() {
     this.matchGen = (this.matchGen || 0) + 1;
+    this.highestSeen=0;
+    this.lastReliableReq=null;
+    this.peerEnded=false;
+    this.pendingAgain=null;
     this.frame = this.enqueuedFrame = this.seq = this.ack = this.previous = 0;
     this.lastHeld=this.lastKeys=this.guestAccum=0;
     this.lastReqAt=this.lastKeyResend=-Infinity;
@@ -11175,12 +11182,18 @@ class OnlineDuel {
     this.wantsAgain = true;
     $('btnResultRematch').disabled = true;
     $('btnResultRematch').textContent = '等待好友确认';
-    this.conn.send(['again']);
+    this.sendEndState();
     this.tryAgain();
   }
+  sendEndState() {
+    if (!this.game.match.matchOver || !this.conn?.open || this.recovering) return;
+    if (this.guest) this.conn.send(['again',this.matchGen,this.frame,'ended']);
+    if (this.wantsAgain) this.conn.send(['again',this.matchGen,this.frame,'want']);
+  }
   tryAgain() {
-    if (!this.guest && this.wantsAgain && this.otherAgain) {
-      this.conn.send(['restart']);
+    if (!this.guest && this.game.match.matchOver && this.peerEnded && this.wantsAgain &&
+        this.otherAgain && this.conn?.open && !this.recovering) {
+      this.conn.send(['restart',this.matchGen,this.frame]);
       this.start();
     }
   }
@@ -11190,12 +11203,15 @@ class OnlineDuel {
     if (now-this.gapSince>5000) return this.fail('补帧超时，请重新建房。');
     if (now - this.lastReqAt < 60) return;
     this.lastReqAt = now;
-    if (this.canSig && this.conn?.open && now-this.gapSince>=120)
-      return this.conn.send(['req',this.enqueuedFrame]);
-    if (this.p2pActive && this.dc?.readyState === 'open') {
-      try { this.dc.send(JSON.stringify(['req', this.matchGen, this.enqueuedFrame])); return; } catch {}
+    const reliable=this.canSig && this.conn?.open;
+    if ((!reliable || now-this.gapSince<120) && this.p2pActive && this.dc?.readyState==='open') {
+      try { this.dc.send(JSON.stringify(['req',this.matchGen,this.enqueuedFrame])); return; } catch {}
     }
-    if (this.canSig && this.conn?.open) this.conn.send(['req', this.enqueuedFrame]);
+    if (!reliable) return;
+    const last=this.lastReliableReq;
+    if (last?.frame===this.enqueuedFrame && now-last.time<250) return;
+    this.lastReliableReq={frame:this.enqueuedFrame,time:now};
+    this.conn.send(['req',this.enqueuedFrame,this.matchGen]);
   }
   _sendStepBatch(fromFrame, viaWs = false) {
     if (fromFrame < this.frame-this.fullHistory.length) return this.fail('缺失帧过多，请重新建房。');
@@ -11220,6 +11236,9 @@ class OnlineDuel {
     if (frame <= this.enqueuedFrame) return;
     if (!Number.isInteger(ack) || ack < this.ack || ack > this.seq) throw Error('frame gap');
     if (c !== null && (!checkFrame(c) || !checkFrame(d))) throw Error('invalid step');
+    // Even a full out-of-order buffer must remember how far to repair.
+    if (frame-this.enqueuedFrame>300) return this.fail('缺失帧过多，请重新建房。');
+    this.highestSeen=Math.max(this.highestSeen,frame);
     if (frame > this.enqueuedFrame + 1) {
       if (!allowGap && !this.hadP2p) throw Error('frame gap');
       if (this.futureSteps.size < 90) this.futureSteps.set(frame, { frame, ack, c, d, digest });
@@ -11249,8 +11268,15 @@ class OnlineDuel {
     this.lastPair = item.pair;
     g._fixedStep(WORLD.FIXED_DT, item.pair.map(unpackInput));
     if (item.digest && item.digest !== battleDigest(g)) {
-      this.fail('双方状态不同步，请重新建房。');
+      this.lastDesync={matchGen:this.matchGen,frame:this.frame,round:g.match.round,
+        expected:item.digest,actual:battleDigest(g),inputs:item.pair};
+      this.fail('第 '+this.frame+' 帧状态不同步，请重新建房。');
       return false;
+    }
+    if (g.match.matchOver) {
+      if (this.pendingAgain===this.frame) this.otherAgain=true;
+      if (this.otherAgain) $('btnResultRematch').textContent='好友邀你再战';
+      this.sendEndState();
     }
     return true;
   }
@@ -11264,7 +11290,7 @@ class OnlineDuel {
     const q = this.stepQueue;
     if (!q.length) {
       this.guestAccum = 0;
-      if (this.futureSteps.size) this._requestMissingFrames();
+      if (this.highestSeen>this.enqueuedFrame) this._requestMissingFrames();
       return;
     }
     if (q.length === 1) {
@@ -11300,6 +11326,7 @@ class OnlineDuel {
       }
       this.conn.send(['resumed',this.frame,battleDigest(g)]);
       this.recovering=false;
+      this.sendEndState();
       this.status('已恢复连接');
       return;
     }
@@ -11311,6 +11338,7 @@ class OnlineDuel {
       this.pending=[];
       this.futureSteps.clear();
       this.gapSince=null;
+      this.sendEndState();
       this.status('已恢复连接');
       return;
     }
@@ -11367,14 +11395,22 @@ class OnlineDuel {
       }
       return;
     }
-    if (op==='again' && (g.match.matchOver || (this.guest && (this.stepQueue.length || this.futureSteps.size)))) {
-      this.otherAgain=true;
-      if (!this.wantsAgain) $('btnResultRematch').textContent='好友邀你再战';
-      this.tryAgain();
-      return;
+    if (op==='again') {
+      if (a!==this.matchGen || !Number.isSafeInteger(b) || b<1) return;
+      if (!g.match.matchOver) {
+        if (this.guest && c==='want' && b===this.highestSeen) this.pendingAgain=b;
+        return;
+      }
+      if (b!==this.frame) return;
+      if (!this.guest && c==='ended') this.peerEnded=true;
+      else if (c==='want') {
+        this.otherAgain=true;
+        if (!this.wantsAgain) $('btnResultRematch').textContent='好友邀你再战';
+      } else return;
+      return this.tryAgain();
     }
-    if (op==='restart' && this.guest && g.match.matchOver && this.wantsAgain && this.otherAgain)
-      return this.start();
+    if (op==='restart' && this.guest && a===this.matchGen && b===this.frame &&
+        g.match.matchOver && this.wantsAgain && this.otherAgain) return this.start();
     if (op==='keys' && !this.guest && Number.isSafeInteger(a) && a>this.ack) {
       this._acceptKeys(a,b,c);
       return;
@@ -11391,7 +11427,7 @@ class OnlineDuel {
     }
     if (op==='req' && !this.guest) {
       if (fromP2p && a===this.matchGen && Number.isInteger(b)) this._sendStepBatch(b, false);
-      else if (!fromP2p && Number.isInteger(a)) this._sendStepBatch(a, true);
+      else if (!fromP2p && (b===undefined || b===this.matchGen) && Number.isInteger(a)) this._sendStepBatch(a, true);
       return;
     }
     if (op==='sb' && this.guest && fromP2p && a===this.matchGen && Array.isArray(b) && b.length<=32 && !g.match.matchOver) {
@@ -11730,7 +11766,7 @@ class UIManager {
     $('btnPause')?.addEventListener('click', () => this.game.togglePause());
     $('gameCanvas')?.addEventListener('pointerdown', () => {
       this.assets.unlockAudio();
-      if (this.game?.world?.ultFinisher && this.game.world.ultFinisher.elapsed >= 0.85) {
+      if (!this.game?.online?.connected && this.game?.world?.ultFinisher && this.game.world.ultFinisher.elapsed >= 0.85) {
         this.game.world.skipUltFinisher();
         if (this.game.match.roundEndingTimer > 0.1) this.game.match.roundEndingTimer = 0.08;
       }
@@ -13223,6 +13259,7 @@ class GameController {
       trainingAiEnabled: this.mode === 'training' && this.training.aiActive,
     });
 
+    this.world.onlineMatch = this.online.connected;
     if (this.match.round > 1 && prevP1) this.match.p1SummonUsed = prevP1.summonUsedCount || 0;
     if (this.match.round > 1 && prevP2) this.match.p2SummonUsed = prevP2.summonUsedCount || 0;
 
