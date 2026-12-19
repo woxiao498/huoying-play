@@ -687,7 +687,7 @@ class HitboxEntity {
       this.owner.applySelfHitstop(this.selfHitstop);
     }
     world.onHitCombo(this.owner, enemy);
-    if (this.shakeType && this.shakeType !== '暂无') {
+    if (result.hpDelta<0 && this.shakeType && this.shakeType !== '暂无') {
       world.triggerScreenShake(this.shakeType, this.shakeParam);
     }
     if (this.hitFilter && this.hitFilter !== '暂无') {
@@ -695,7 +695,7 @@ class HitboxEntity {
     }
     if (this.hitSfx) {
       world.playSfx(this.hitSfx);
-    } else {
+    } else if(result.hpDelta<0) {
       world.playHitSfxByVfx(this.hitVfxType, this.power, this.hitVfxParam, this.impactWeight);
     }
     // The last hit still earns its normal credit and impact feedback. A KO
@@ -1844,8 +1844,21 @@ class CharacterEntity {
       hpMultiplier: this.maxHp / CHAR_DEFAULTS.MAX_HP, spawnX: x, spawnY: y,
     });
     const { cd, cdMax, cdTickAccum, ultPoints, energy, stats } = this;
+    // Training reset keeps cooldowns. Rebuilding the kit must not refill wind or Q.
+    if(this.kitState.lee){
+      const {charges,reload,cd3,lock}=this.kitState.lee;
+      Object.assign(fresh.kitState.lee,{charges,reload,cd3,lock});
+    }
     Object.assign(this, fresh, { lifeEpoch:this.lifeEpoch + 1, cd, cdMax, cdTickAccum, ultPoints, energy, stats, facing });
     this.playAnim('待机', 0);
+  }
+
+  // One stored meter. Lee counts HP, other kits use their existing units.
+  get energy() {
+    return this.kit?.hpPerBar ? this.meterUnits * 100 / this.kit.hpPerBar : this.meterUnits;
+  }
+  set energy(percent) {
+    this.meterUnits=this.kit?.hpPerBar ? Math.round(percent*this.kit.hpPerBar/100) : percent;
   }
 
   get bodyY() {
@@ -2117,6 +2130,12 @@ class CharacterEntity {
       }
     }
 
+    // Detach after a break strike, even when the grab timer never expired.
+    if(this.hitState!=='抓取' && (this.followGrabOwner||this.followGrabVfx)){
+      this.followGrabOwner=this.followGrabVfx=null;
+      this.followGrabTimer=this.grabTimer=0;
+      this.grabTag='暂无';
+    }
     // Follow-Grab tracking (runs even during hitstop)
     if (this.hitState === '抓取' && this.followGrabTimer > 0) {
       if (this.followGrabOwner) {
@@ -2298,8 +2317,6 @@ class CharacterEntity {
       this.cd.sub = 0;
       this.cd.scroll = 0;
       this.cd.summon = 0;
-      this.s1Hit = false;
-      this.s2Hit = false;
       this.ultPoints = this.maxUltPoints;
     } else {
       if (this.cd.sub > 0) this.cd.sub = Math.max(0, this.cd.sub - step);
@@ -2545,10 +2562,12 @@ class CharacterEntity {
   // ==================== COOLDOWNS & RESOURCES ====================
   setCooldown(type, seconds) {
     if (type === '一技能') {
+      this.s1Hit=false;
       const v = Math.max(seconds * (1.0 - this.s1CdReduce) - (this.rankedCdBonus || 0), 0.5);
       this.cd.s1 = v;
       this.cdMax.s1 = v;
     } else if (type === '二技能') {
+      this.s2Hit=false;
       const v = Math.max(seconds * (1.0 - this.s2CdReduce) - (this.rankedCdBonus || 0), 0.5);
       this.cd.s2 = v;
       this.cdMax.s2 = v;
@@ -2581,8 +2600,6 @@ class CharacterEntity {
     this.cd.scroll = 0;
     this.cd.summon = 0;
     this.cd.ult = 0;
-    this.s1Hit = false;
-    this.s2Hit = false;
     this.ultPoints = this.maxUltPoints;
     this.summonUsedCount = 0;
     this.summonUsesLeft = this.summonUsesMax;
@@ -2844,6 +2861,11 @@ class CharacterEntity {
 
     this.updateProtection(dmg, world);
     this.hp = Math.max(0, this.hp - dmg);
+    const lost=before-this.hp;
+    if(lost>0){
+      this.kit?.onHealthLoss?.(this,lost);
+      if(attacker && attacker!==this)attacker.kit?.onHealthLoss?.(attacker,lost);
+    }
     this.lastHitByUlt = Boolean(isUltDamage || (attacker && attacker.attackState.includes('奥义')));
     if (attacker) {
       this.lastAttacker = attacker;
@@ -2853,7 +2875,7 @@ class CharacterEntity {
 
     const jitterX = isCrit ? 0 : world.rng.rangeFloat(-1.0, 1.0);
     const jitterY = isCrit ? 0 : world.rng.rangeFloat(-0.5, 0.5);
-    world.spawnDamageText(this.baseX + jitterX, this.bodyY + 3.5 + jitterY, dmg, isCrit);
+    if(dmg>0)world.spawnDamageText(this.baseX + jitterX, this.bodyY + 3.5 + jitterY, dmg, isCrit);
 
     if (this.hp <= 0) {
       this._die(world);
@@ -3131,6 +3153,7 @@ class CharacterEntity {
   }
 
   useUlt(world, ctx = {}) {
+    if(this.kit?.dragonUlt?.(this,world,ctx))return true;
     if (this.kit?.useUlt) return this.kit.useUlt(this, world, ctx);
     if (
       this.ultPoints < this.ultUnlockPoints ||
@@ -3198,6 +3221,8 @@ class CharacterEntity {
     if (this.isDead) return;
     this.isDead = true;
     this.hitState = '死亡';
+    this.followGrabOwner=this.followGrabVfx=null;
+    this.grabTag='暂无';this.grabTimer=0;
     this.attackState = '无';
     this.isKnockedBack = false;
     this.isDashing = false;
@@ -3478,6 +3503,10 @@ class BattleWorld {
   }
 
   spawnDamageText(x, y, dmg, isCrit, isHeal = false) {
+    // Separate simultaneous small numbers without changing combat RNG.
+    if(!isHeal&&!isCrit)for(const prev of this.damageTexts){
+      if(prev.elapsed<.15&&!prev.isHeal&&Math.abs(x-prev.x)<1.8&&Math.abs(y-prev.y)<.75)y=prev.y+.8;
+    }
     this.damageTexts.push({
       x,
       y,
@@ -4417,6 +4446,52 @@ class AIController {
     return false;
   }
 
+  // Short input scripts. Each plan belongs to one life and competes with
+  // ordinary AI only at close range. Never write to the combat state.
+  _route(ch,target,dx,dy,world,out) {
+    this.routes ||= new WeakMap();
+    let r=this.routes.get(ch);
+    if(!r || r.life!==ch.lifeEpoch){
+      r={life:ch.lifeEpoch,wait:0,next:0,time:0};
+      this.routes.set(ch,r);
+    }
+    if(ch.hitState!=='无'||target.isDead){
+      r.keys=null;r.wait=0;return false;
+    }
+    if(!r.keys){
+      if(r.next>0){r.next--;return false}
+      if(dx>3.6||dy>.85||ch.attackState!=='无'||target.isInvuln||target.hitState!=='无'){
+        r.wait=0;return false;
+      }
+      if(++r.wait<Math.max(4,Math.ceil(this.cfg.thinkInterval*90)))return true;
+      r.wait=0;
+      const U='skill1',I='skill2',Q='subSkill',A='attack',s=ch.kitState;
+      const choices={
+        white_mask:[[0,I],[53,Q]],edo_tobirama:[[0,I],[9,U]],taka_sasuke:[[0,U],[12,A]],
+        jf_naruto:[[0,U],[25,Q]],minato:[[0,U,25],[75,I,26]],pain:[[0,U,200]],
+        madara:[[0,Q],[8,U]],kurama:[[0,I],[23,Q]],jiraiya:[[0,A,165]],
+        lee:[[[0,U],[33,U],[72,U]],[[0,Q],[18,Q],[32,I],[37,A]],[[0,I],[7,A]],[[0,Q],[18,Q],[42,Q]]][(r.turn||0)%4]
+      };
+      const keys=choices[ch.charId];
+      r.next=110+Math.round(this.cfg.thinkInterval*600);
+      if(!keys || (ch.charId==='madara' && (ch.ultPoints<2||s.boost))
+        ||keys.some(([,k])=>k===U?ch.cd.s1>0:k===I?ch.cd.s2>0:k===Q && s.lee?.cd3>0))return false;
+      r.keys=keys;r.time=0;r.turn=(r.turn||0)+1;
+    }
+    if(world.battleTimeStop)return true;
+    out.held={};
+    for(const [at,key,length=3] of r.keys){
+      if(at===r.time){
+        out.justPressed[key]=true;
+        if(ch.charId==='taka_sasuke' && key==='attack')out.slidePair='skill1->attack';
+      }
+      if(at<=r.time && r.time<at+length)out.held[key]=true;
+    }
+    const last=r.keys.at(-1);
+    if(++r.time>=last[0]+(last[2]||3))r.keys=null;
+    return true;
+  }
+
   think(ch, dt, world, trainingDummyMode = null) {
     const out = { up: false, down: false, left: false, right: false, justPressed: {} };
     if (ch.isDead || !world.isFighting) return out;
@@ -4448,6 +4523,7 @@ class AIController {
     const dyRaw = target.baseY - ch.baseY;
     const dx = Math.abs(dxRaw);
     const dy = Math.abs(dyRaw);
+    if(this._route(ch,target,dx,dy,world,out))return out;
 
     const hasOpener = target.hitState !== '无' && target.hitState !== '死亡';
     const oppSubReady = target.ultPoints >= 1 && target.cd.sub <= 0.15;
@@ -5392,8 +5468,8 @@ const WhiteMaskKit = {
     ks.inKamuiSpace = world.kamuiSpaceActive = true;
     world.kamuiOwner = ch;
     world.kamuiTime = 10;
-    ch.cd.s1 *= .5;
-    ch.cd.s2 *= .5;
+    ch.cd.s1 = Math.max(0,ch.cd.s1-1);
+    ch.cd.s2 = Math.max(0,ch.cd.s2-1);
     ks.kamuiGrabTimer = .001; // use the existing release and visibility cleanup
     world.showSubtitle('神威空间', 1);
     return true;
@@ -6230,6 +6306,12 @@ const EdoTobiramaKit = {
 
   update(ch, dt, world) {
     const ks = ch.kitState;
+
+    if(ks.currentClone && !ks.currentClone.alive)ks.currentClone=null;
+    if(ks.comboClone && !ks.comboClone.alive){
+      ks.comboClone=null;
+      ch.s2Stage2Timer=0;
+    }
 
     // 1. S1 yellow bar (3.0s window for stage 2 / stage 3)
     if (ch.s1Stage3Timer > 0) {
@@ -9056,6 +9138,20 @@ class GameRenderer {
       }
     }
 
+    // Short live tether only during a confirmed pull. Never retain a target in the renderer.
+    for(const target of world.characters){
+      const owner=target.followGrabOwner;
+      if(owner?.charId!=='lee'||target.hitState!=='抓取'||target.grabTag!=='忍战李一技能抓取')continue;
+      const a=this.worldToScreen(owner.baseX,owner.bodyY+2,cam);
+      const b=this.worldToScreen(target.baseX,target.bodyY+1.4,cam);
+      const ctx=this.ctx;
+      ctx.save();ctx.strokeStyle='#ede2be';ctx.lineWidth=ppuScreen*.085;
+      for(const sign of [-1,1]){
+        ctx.beginPath();ctx.moveTo(a.sx,a.sy);ctx.quadraticCurveTo((a.sx+b.sx)/2,a.sy+sign*ppuScreen*.48,b.sx,b.sy);ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     // 4. Depth-sorted actors (Characters + Attack Effects sorted by ground baseY descending: higher Y = further back!)
     this._activeEmitterKeys.clear();
     const drawList = [];
@@ -9936,6 +10032,14 @@ class GameRenderer {
       );
     }
 
+    if(world.mode==='training'){
+      const c=world.characters[0],e=world.lastContact;
+      ctx.fillStyle='#080b13d9';ctx.fillRect(18,125,540,55);
+      ctx.fillStyle='#ffe199';ctx.font='16px monospace';
+      ctx.fillText('#'+world.stepIndex+' '+c.currentAnim+' 事件 '+c.firedEventIdx+' 纵深 '+c.baseY.toFixed(2)+' 高度 '+c.airHeight.toFixed(2),26,146);
+      const why={'depth-or-range':'距离或纵深','height':'高度','invulnerable':'无敌',dead:'死亡',stopped:'停战'};
+      ctx.fillText(e?e.label+' '+(why[e.reason]||e.kind)+' '+e.hpDelta+'  高度 '+e.area.slice(4).join('–')+' 纵深 '+e.area[1].toFixed(1)+' ±'+(e.area[3]/2).toFixed(1):'等待接触 · 绿受击 / 红攻击 / 紫抓取',26,169);
+    }
     // Active attack / grab hitboxes
     for (const hb of world.hitboxes) {
       const p = this.worldToScreen(hb.x, hb.y, cam);
@@ -10576,9 +10680,23 @@ function cloneBattle(value, seen = new Map()) {
 function battleDigest(game) {
   const w = game.world, m = game.match;
   const quant = n => Math.round(n * 1000);
+  // Only stable values, never serialize owners, callbacks or the effect graph.
+  const skillHash=p=>{
+    const s=p.kitState||{}, a=s.action, clone=s.clone;
+    const raw=JSON.stringify([p.lifeEpoch,p.meterUnits,p.energy,a?.victim,a?.riding,a?.combo,a?.goldGround,s.chain?.stage,s.chain?.queued,s.chain?.hit,s.chain?.fx.x,s.chain?.fx.y,s.chain?.fx.animTime,a?.gripped,s.susanoArmor,s.fireX,s.fireY,s.fireWidth,clone?.y,p.firedEventIdx,p.followGrabOwner?.slot,p.grabTimer,
+      p.s1Stage2Timer,p.s2Stage2Timer,p.stats?.subsUsed,p.isInvuln,p.isSuperArmor,p.cancel,
+      s.foxSlot,s.foxSubs,s.foxEpoch,s.markTimer,s.markedEnemy?.slot,s.ballTargetX,s.ballTargetY,
+      s.currentClone?.animTime,s.comboClone?.state?.canSwap,s.comboClone?.animTime,
+      s.lee,s.normal,s.markTime,s.mark,s.boost,s.charge,s.fire,s.follow,s.reserve,s.partner,
+      s.spaceEligible,s.kamuiGrabTimer,s.inKamuiSpace,clone?.alive,clone?.animTime,clone?.x,
+      a?.index,a?.locked,a?.confirmed,a?.move?.anim]);
+    let h=2166136261;
+    for(let i=0;i<raw.length;i++)h=Math.imul(h^raw.charCodeAt(i),16777619);
+    return h>>>0;
+  };
   const fighter = p => [p.charId,p.hp,quant(p.baseX),quant(p.baseY),quant(p.airHeight),
     p.facing,p.ultPoints,p.attackState,p.hitState,quant(p.animTime),p.summonUsedCount,
-    ...Object.values(p.cd).map(quant)];
+    ...Object.values(p.cd).map(quant),skillHash(p)];
   return JSON.stringify([m.round,m.p1Idx,m.p2Idx,m.matchOver,m.pendingWinnerSlot,
     quant(w.roundTimer),w.isFighting,w.rng.state(),w.hitboxes.length,w.effects.length,
     fighter(game.p1),fighter(game.p2),quant(m.roundEndingTimer||0),
@@ -10617,7 +10735,7 @@ const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
-const DUEL_RULES = 'combat09-actions1';
+const DUEL_RULES = 'combat11-actions1';
 class OnlineDuel {
   constructor(game) {
     this.game = game;
@@ -11658,6 +11776,7 @@ class UIManager {
     this._bindModals();
     this._bindOrientationLock();
     this._bindJoystick();
+    this._bindMoves();
     this.applyHudMode(game.settings.gameplay.hudMode || 'pc');
   }
 
@@ -11716,7 +11835,41 @@ class UIManager {
     }
   }
 
+  _bindMoves(){
+    const game=this.game, book=$('moveBook'), chars=game.rosterData.characters;
+    let idx=0, resume=false;
+    const draw=()=>{
+      const ch=chars[idx], [title,...lines]=game.rosterData.moves[ch.id];
+      $('moveName').textContent=ch.name;
+      const line=(text,tag='p')=>{const el=document.createElement(tag);el.textContent=text;return el};
+      const keys=side=>['attack','skill1','skill2','subSkill','ultimate'].map(k=>formatKeyCode(this.input.keybinds[side][k])).join(' / ');
+      $('moveBody').replaceChildren(line(title,'h3'),...lines.map(x=>line(x)),
+        line('谱记 J / U / I / Q / O　普攻 / 一技 / 二技 / 子技 / 奥义（4 点）','small'),
+        line('1P　'+keys('p1')+'　　2P　'+keys('p2'),'small'),
+        line('触屏按对应图标，Q 是轮盘旁文字键。滑技按住起手键移向目标键。','small'));
+    };
+    const open=()=>{
+      resume=game.screen==='battle' && game.mode==='training' && !game.paused;
+      if(resume)game.paused=true;
+      this.input.clearAll();this.resetJoystick();
+      const id=resume?game.p1.charId:game.selection[game.online.guest?'p2Squad':'p1Squad'][0];
+      idx=Math.max(0,chars.findIndex(c=>c.id===id));draw();book.classList.remove('hidden');
+    };
+    $('trainMoves').onclick=$('selectMoves').onclick=open;
+    $('moveNext').onclick=()=>{idx=(idx+1)%chars.length;draw()};
+    $('movePrev').onclick=()=>{idx=(idx+chars.length-1)%chars.length;draw()};
+    $('moveClose').onclick=()=>{
+      if(resume && game.mode==='training')game.paused=false;
+      resume=false;this.input.clearAll();book.classList.add('hidden');
+    };
+    window.addEventListener('keydown',e=>{
+      if(book.classList.contains('hidden'))return;
+      e.stopImmediatePropagation();if(e.code==='Escape')$('moveClose').click();
+    },true);
+  }
+
   showScreen(screen, game) {
+    $('moveBook').classList.add('hidden');
     this.trainingPending = false;
     this.replaceSlot = {};
     $('titleScreen').classList.toggle('hidden', screen !== 'title');
@@ -11741,6 +11894,9 @@ class UIManager {
     const hud = $('battleHud');
     if (!hud) return;
     const isMobile = mode === 'mobile';
+    if(hud.classList.contains('hud-mobile')!==isMobile){
+      this.input.clearAll();this.resetJoystick?.();
+    }
     hud.classList.toggle('hud-pc', !isMobile);
     hud.classList.toggle('hud-mobile', isMobile);
     const btn = $('btnToggleHudMode');
@@ -11864,8 +12020,8 @@ class UIManager {
       btn.addEventListener('pointerdown', (e) => {
         e.preventDefault();
         this.assets.unlockAudio();
+        if(![...activeActionPointers.values()].includes(act))this.input.pressVirtual('p1', act);
         activeActionPointers.set(e.pointerId, act);
-        this.input.pressVirtual('p1', act);
       });
     });
 
@@ -11876,8 +12032,8 @@ class UIManager {
       const nextAct = el?.dataset?.vaction;
       if (nextAct !== prevAct) {
         releaseAction(e.pointerId);
+        if(nextAct && ![...activeActionPointers.values()].includes(nextAct))this.input.pressVirtual('p1', nextAct);
         activeActionPointers.set(e.pointerId, nextAct);
-        if (nextAct) this.input.pressVirtual('p1', nextAct);
       }
     });
 
@@ -11952,9 +12108,12 @@ class UIManager {
       this.input.setJoystickVector(0, 0, false);
     };
 
+    this.resetJoystick=reset;
+    window.addEventListener('blur',reset);
     joy.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       this.assets.unlockAudio();
+      if(activeId!==null)return;
       activeId = e.pointerId;
       try { joy.setPointerCapture(e.pointerId); } catch {}
       update(e.clientX, e.clientY);
@@ -12037,7 +12196,7 @@ class UIManager {
       this.game.settings.keybinds.p2 = {
         up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight',
         attack: 'Comma', skill1: 'Period', skill2: 'Slash', ultimate: 'Semicolon',
-        scroll: 'Quote', summon: 'BracketRight', sub: 'Enter', subAlt: 'ShiftRight', combo: 'Numpad7',
+        scroll: 'Quote', summon: 'BracketRight', sub: 'Enter', subAlt: 'ShiftRight', subSkill:'Numpad9', combo: 'Numpad7',
       };
       this.input.setKeybinds(this.game.settings.keybinds);
       this.game.saveSettings();
@@ -12318,19 +12477,35 @@ class UIManager {
     const hudEl = $('battleHud');
     const local=game.online.guest?p2:p1, s=local.kitState;
     let action='', note='';
-    if(local.charId==='minato'){
+    if(local.charId==='lee'){
+      const l=s.lee;
+      action=l.route===1?'莲华':l.link===3?'连踢':l.cd3?String(Math.ceil(l.cd3/60))+'s':'旋风';
+      note=(l.boost?'八门 '+Math.ceil(l.boost/60)+'s':'能量 '+Math.floor(local.energy))+' · 瞬风 '+(l.boost?'∞':l.charges);
+      if(!l.charges&&!l.boost)note+=' ('+Math.ceil(l.reload/60)+'s)';
+      if(l.route&&local.ultPoints<4)note+=' · 缺奥义点';
+      else if(l.route)note+=' · 接'+(l.route===1?'三':'一')+'技';
+      else if(l.windEnd)note+=l.air?' · A接4段':' · A接3段';
+      else if(l.link)note+=' · 续'+(l.link===1?'一':'三')+'技';
+    } else if(local.charId==='jf_naruto' && s.clone?.alive && ['无','一技能1段'].includes(local.attackState)){
+      action='召回';
+      if(local.attackState==='一技能1段'&&local.cancel.attack)note='普攻换位';
+    } else if(local.charId==='jf_naruto' && s.chain?.fx.alive && s.chain.queued<3){
+      note='一技能续段 · '+s.chain.queued+'/3';
+    } else if(local.charId==='minato'){
       note='飞雷神 '+s.charge+'/3'+(s.markTime>0?' · 标记 '+Math.ceil(s.markTime)+'s':'');
       if(s.markTime>0)action='换位';
     } else if(local.charId==='madara'){
       note=s.boost>0?'须佐 '+Math.ceil(s.boost)+'s':s.fire>0?'木龙联动':'须佐需 2 点';
-      if(s.boost>0 || local.ultPoints>=2)action=s.boost?'解除':'须佐';
+      if(s.action?.riding&&local.airHeight>.1)note=local.ultPoints>=2?'奥义下砸 · 普攻落地':'普攻落地';
+      else if(s.boost>0 || local.ultPoints>=2)action=s.boost?'解除':'须佐';
     } else if(local.charId==='jiraiya'){
       note=(s.normal?'常态':'仙人')+' · 5A长按切换';
       if(s.normal && s.markTime>0)note='常态 · 长按一技能回仙 '+Math.ceil(s.markTime)+'s';
+      if(local.kit.canFollow(local,world,2))note='二技能 · 续荡秋千';
       if(local.attackState==='一技能丸跑')note='蓄丸 · 普攻出招';
       if(local.attackState==='二技能针普')note='针地藏 · 普攻提前解除';
     } else if(local.charId==='kurama' && s.follow>0){
-      action='追击'; note='二技能可再按';
+      action='追击'; note=local.cd.s1<=0?'一技尾兽玉 · 二技追击':'二技能可再按';
     } else if(local.charId==='white_mask'){
       if(s.inKamuiSpace)note='神威空间 '+Math.ceil(world.kamuiTime)+'s';
       else if(s.spaceEligible && s.kamuiGrabTimer>0){
@@ -12563,7 +12738,7 @@ class UIManager {
     const kb = this.game.settings.keybinds;
 
     for (const [act, label] of Object.entries(ACTION_LABELS)) {
-      if (act === 'subSkill' || act === 'combo') continue;
+      if (act === 'combo') continue;
       const row = document.createElement('div');
       row.className = 'kb-row';
       row.innerHTML = `<span>${label}</span>`;
@@ -12617,8 +12792,19 @@ const JfNarutoKit = {
     }
     const state = ch.kitState;
     if (state.clone && !state.clone.alive) state.clone = null;
+    const chain=state.chain;
+    if(chain){
+      if(ch.hitState!=='无'||ch.isDead||chain.life!==ch.lifeEpoch){
+        chain.fx.alive=false;
+        state.chain=null;
+      }else if(chain.hit && chain.queued>chain.stage){
+        this.cloneStrike(ch,world,chain);
+      }else if(!chain.fx.alive)state.chain=null;
+      else if(!chain.hit)chain.fx.y=clamp(chain.fx.y+ch.inputDir.y*dt*6,WORLD.MAP_Y_MIN,WORLD.MAP_Y_MAX);
+    }
     state.boost = Math.max(0, state.boost - dt);
     ch.s1Stage2Timer = state.clone ? Math.max(0, 0.8 - state.clone.animTime) : 0;
+    if(state.chain?.stage && state.chain.queued<3)ch.s1Stage2Timer=Math.max(0,.8-state.chain.fx.animTime);
     ch.yellowBars.s1 = ch.s1Stage2Timer / 0.8;
     ch.yellowSecs.s1 = ch.s1Stage2Timer;
     ch.uiIcons.s1 = state.clone ? ch.config.icons.sub : ch.config.icons.skill1;
@@ -12641,6 +12827,8 @@ const JfNarutoKit = {
   swap(ch, world) {
     const clone = ch.kitState.clone;
     if (!clone?.alive || ch.attackState !== '一技能1段' || !ch.cancel.attack) return false;
+    ch.kitState.chain=null;
+    [ch.baseY,clone.y]=[clone.y,ch.baseY];
     [ch.baseX, clone.x] = [clone.x, ch.baseX];
     clone.stopMoving();
     ch.kitState.clone = null;
@@ -12652,17 +12840,41 @@ const JfNarutoKit = {
   useSubSkill1(ch, world) {
     const clone = ch.kitState.clone;
     if (!clone?.alive || (ch.attackState !== '无' && ch.attackState !== '一技能1段')) return false;
+    ch.kitState.chain=null;
     clone.alive = false;
     ch.kitState.clone = null;
     ch.enterAttackStage('子技能', '子技能', 0, false, world);
     this.effect(ch, world, '分身一技能攻击3', clone.x, clone.facing, (body, _, step) => {
       if (step === 4 && !ch.isDead) this.hit(ch, world, '一技能', 285, 1.5, 5, 12, body);
-    });
+    }).y=clone.y;
     return true;
   },
 
+  cloneStrike(ch,w,chain){
+    const {x,y,facing}=chain.fx;
+    chain.fx.alive=false;
+    ch.kitState.clone=null;
+    const stage=++chain.stage;
+    chain.hit=false;
+    const target=w.findNearestEnemy(ch);
+    const dir=Math.sign((target?.baseX??x)-x)||facing;
+    chain.fx=this.effect(ch,w,'分身一技能攻击'+stage,x,dir,(body,_,f)=>{
+      if(f!==(stage===3?4:5)||ch.isDead||chain!==ch.kitState.chain||chain.hit)return;
+      chain.hit=true;
+      this.hit(ch,w,'一技能',stage===3?285:360,1.5,5,[0,0,9,12][stage],body);
+    });
+    chain.fx.y=y;
+  },
+
   useSkill1(ch, world, ctx) {
-    if (ctx.justPressed && ch.kitState.clone?.alive) return this.useSubSkill1(ch, world);
+    const chain=ch.kitState.chain;
+    if (ctx.justPressed && chain?.fx.alive && chain.queued<3 &&
+        ['一技能1段','子技能','无'].includes(ch.attackState)){
+      chain.queued++;
+      if(!chain.stage)this.cloneStrike(ch,world,chain);
+      ch.enterAttackStage('子技能','子技能',0,false,world);
+      return true;
+    }
     if (ch.attackState === '一技能1段' || ch.cd.s1 > 0 || (ch.attackState !== '无' && !ch.cancel.s1)) return false;
     ch.s1Hit = false;
     ch.setCooldown('一技能', 10);
@@ -12732,15 +12944,11 @@ const JfNarutoKit = {
     } else if (anim === '一技能1段' && f === 4) {
       const clone = this.effect(ch, w, '分身一技能1', at(0.8), dir, (fx, _, n) => {
         if (n !== 12 || ch.isDead) return;
-        const target = w.findNearestEnemy(ch);
-        const facing = target && target.baseX < fx.x ? -1 : 1;
-        const strike = facing === dir ? '分身一技能攻击1' : '分身一技能攻击2';
-        this.effect(ch, w, strike, fx.x, facing, (body, _, step) => {
-          if (step === 5 && !ch.isDead) hit('一技能', 360, 1.5, 5, 9, body);
-        });
-        fx.alive = false;
+        if(ch.kitState.chain?.fx===fx)this.cloneStrike(ch,w,ch.kitState.chain);
+        else fx.alive=false;
       });
       ch.kitState.clone = clone;
+      ch.kitState.chain={stage:0,queued:1,fx:clone,life:ch.lifeEpoch,hit:false};
       const target = w.findNearestEnemy(ch);
       const dist = target ? (target.baseX - clone.x) * dir - 0.8 : 6;
       clone.moveHorizontal(clamp(dist, 0.1, 6), 12);
@@ -12778,6 +12986,229 @@ const JfNarutoKit = {
     }
   },
 };
+
+
+  /* ===== src/engine/characters/lee.js ===== */
+// 1.43 names/times and source boxes: work/ten10/source.json. All other
+// values below are local rules: existing 7s wind CD, 8s dance, 100 energy.
+// Durations in ticks use confirmed 60 Hz steps excluding freeze/stop.
+function makeLeeKit(base,{begin,skill,sourceStrike,valid}) {
+  const rules={stock:2,wind:420,windLock:17,third:480,burst:480,hpPerBar:3000,
+    combo:16,derive:23,chain:39,turn:.16,wrap:.43333334,range:9,grab:.69,
+    // start/end in clip seconds. U2 opens after the sixth punch.
+    links:{'一技能1段':[.38,.84],'一技能2段':[.75,.96],'三技能1段':[.25,.62],'三技能2段':[.34,.75]},
+    pre:{'一技能1段':.25,'一技能2段':.13,'一技能3段':.42,'三技能1段':.12,'三技能2段':.1,'三技能3段':.23},
+    moves:{
+      '三技能1段':[[.13333334],250,5,{dash:3,follow:true}],
+      '三技能2段':[[.13333334,.33333334],310,6],
+      '三技能3段':[[.23,.32,.45,.65,1],520,7,{slam:22}],
+      '三技能3段2':[[.217,.317,.666],450,6,{slam:22}],
+      '一技能4段':[[.20],440,5],
+      '三技能4段':[[.16667],440,6],
+      '二技能2':[[.13333],270,5],
+      '二技能3':[[.13],270,5]
+    }};
+  const make=()=>({tick:0,charges:rules.stock,reload:0,lock:0,cd3:0,boost:0,
+    route:0,until:0,link:0,expires:0,air:false,windEnd:0,token:null,entered:0,event:0,source:''});
+  const state=c=>c.kitState.lee;
+  const remember=t=>({slot:t.slot,life:t.lifeEpoch,subs:t.stats.subsUsed});
+  function target(c,w){
+    const k=state(c).token;
+    return k && w.characters.find(t=>t.slot===k.slot && t.lifeEpoch===k.life &&
+      t.stats.subsUsed===k.subs && valid(t) && t.team!==c.team);
+  }
+  function clear(c){
+    const s=state(c);
+    s.event=0;s.link=s.route=s.windEnd=s.expires=s.until=0;s.token=null;s.source='';s.air=false;
+    c.yellowBars.s1=c.yellowBars.sub1=0;
+  }
+  function enter(c,w,name,type,from){
+    const s=state(c),m=rules.moves[name];
+    begin(c,w,m?skill(name,0,...m):skill(name,0,[],0,0),type,type==='奥义'?null:c.config.audio[type==='三技能'?'a3':'s1']);
+    s.entered=s.tick;s.event=0;s.source=from;
+  }
+  function lotus(c,w,from){
+    const s=state(c);
+    if(c.ultPoints<c.ultUnlockPoints || c.hitState!=='无'||c.isFrozen)return false;
+    const name=s.boost?'奥义2':'奥义1';
+    clear(c);enter(c,w,name,'奥义',from);c.land();c.hardStop();
+    c.ultPoints=0;c.stats.ultsUsed++;c.armorLevel=3;
+    w.triggerUltCutin(c,name==='奥义2'?'里莲华':'表莲华');
+    if(c.config.audio.ult)w.playSfx(c.config.audio.ult);
+    return true;
+  }
+  function press(c,w,k,ctx){
+    const s=state(c),a=c.attackState,act=c.kitState.action;
+    if(!ctx.justPressed)return false;
+    if(s.route && s.route!==k && s.tick>s.entered && s.tick<s.until && lotus(c,w,'瞬风'+s.route))return true;
+    const type=k===1?'一技能':'三技能',link=rules.links[a],t=c.animTime;
+    if(link && a.startsWith(type) && t>=link[0] && t<link[1] && act?.move.anim===a){
+      const hit=target(c,w);
+      if(k===1 && (!hit || !act.locked || (a==='一技能1段'&&!base.canFollow(c,w,1))))return false;
+      if(k===1 && a==='一技能1段'){
+        if(!base.useSkill1(c,w,ctx))return false;
+        s.source=a;s.entered=s.tick;s.event=0;
+      }else{
+        const name=k===1?'一技能3段':a==='三技能1段'?'三技能2段':'三技能3段';
+        enter(c,w,name,type,a);
+        if(name==='三技能2段')c.jump(3.4,14,6);
+      }
+      s.link=0;return true;
+    }
+    if(a!=='无' && !(k===1?c.cancel.s1:c.cancel.s2))return false;
+    if(k===1 ? c.cd.s1>0 : s.cd3>0)return false;
+    clear(c);
+    if(k===1){
+      s.entered=s.tick;s.event=0;s.source='U';
+      return base.useSkill1(c,w,ctx);
+    }
+    s.cd3=rules.third;
+    enter(c,w,c.airHeight>.1?'三技能3段2':'三技能1段',type,'Q');
+    return true;
+  }
+  function wind(c,w,ctx){
+    const s=state(c),a=c.attackState;
+    if(!ctx.justPressed || s.lock || (!s.boost&&!s.charges))return false;
+    const pre=c.animTime<(rules.pre[a]||0);
+    const inChain=!!rules.links[a] || a==='一技能3段'||a.startsWith('三技能3');
+    const air=c.airHeight>.1||/^普攻[45]段/.test(a)||a==='三技能2段';
+    if(a!=='无'&&!inChain&&!air&&!c.cancel.s2)return false;
+    if(a.includes('奥义')||a==='替身')return false;
+    clear(c);
+    if(!s.boost){s.charges--;if(!s.reload)s.reload=rules.wind}
+    s.lock=rules.windLock;
+    s.route=pre?(a.startsWith('一')?1:3):0;
+    s.until=s.tick+rules.combo;s.windEnd=s.tick+rules.derive;s.air=air;
+    const foe=w.findNearestEnemy(c);
+    if(c.inputDir.x)c.facing=c.inputDir.x;
+    const dir=c.facing;
+    c.hardStop();c.baseY=clamp(c.baseY+c.inputDir.y*2,WORLD.MAP_Y_MIN,WORLD.MAP_Y_MAX);
+    if(pre || air || c.inputDir.x || c.inputDir.y){
+      const behind=s.route===1 && valid(foe) && (foe.baseX-c.baseX)*dir>=0 &&
+        (foe.baseX-c.baseX)*dir<=rules.range && Math.abs(foe.baseY-c.baseY)<1.8;
+      const dx=foe?(foe.baseX-c.baseX)*dir:99;
+      const travel=dx>0 && Math.abs(foe.baseY-c.baseY)<2?clamp(dx-1.6,0,5):5;
+      c.baseX=clamp(behind?foe.baseX+1.6*dir:c.baseX+travel*dir,WORLD.MAP_X_MIN,WORLD.MAP_X_MAX);
+      enter(c,w,pre?(s.route===1?'一技能4段':'三技能4段'):air?'二技能2':'二技能3','二技能',a);
+      if(behind)c.facing=Math.sign(foe.baseX-c.baseX)||-dir;
+    }else{
+      begin(c,w,skill('二技能',0,[.1,.18],540,4,{dash:5}),'二技能',c.config.audio.s2);
+      s.entered=s.tick;s.source=a;s.event=0;
+    }
+    c.s2Hit=false;
+    return true;
+  }
+  function tick(c,w,dt){
+    const s=state(c);
+    if(c.hitState!=='无'||!w.isFighting)clear(c);
+    if(c.isFrozen||w.battleTimeStop||!w.isFighting)return;
+    s.tick++;
+    for(const k of ['boost','cd3','lock'])if(s[k])s[k]--;
+    if(s.reload && !--s.reload){
+      s.charges++;if(s.charges<rules.stock)s.reload=rules.wind;
+    }
+    if(w.trainingInfiniteFire){s.cd3=s.reload=0;s.charges=rules.stock}
+    c.cd.s2=!s.charges&&!s.boost?s.reload/60:0;c.cdMax.s2=rules.wind/60;
+    if(s.tick>=s.until)s.route=0;
+    if(s.tick>=s.windEnd)s.windEnd=0;
+    const a=c.attackState,link=rules.links[a];
+    s.link=link && c.animTime>=link[0] && c.animTime<link[1] &&
+      (a.startsWith('三')||(c.kitState.action?.locked&&target(c,w)&&(a!=='一技能1段'||base.canFollow(c,w,1))))?(a.startsWith('三')?3:1):0;
+    s.expires=s.link?Math.ceil((link[1]-c.animTime)*60/(c.timelines[a].speed||1)):0;
+    c.yellowBars.s1=s.link===1?s.expires/rules.chain:0;
+    c.yellowBars.sub1=s.link===3?s.expires/rules.chain:0;
+    if(a==='三技能1段' && c.animTime<rules.turn)
+      c.baseY=clamp(c.baseY+c.inputDir.y*dt*6,WORLD.MAP_Y_MIN,WORLD.MAP_Y_MAX);
+    if((a==='三技能3段'||a==='三技能3段2') && c.animTime>=c.kitState.action.move.times.at(-1))c.land();
+    if(a==='无' && !s.windEnd)clear(c);
+    if(s.token && !target(c,w))s.token=null;
+  }
+  function special(c,w,act){
+    const s=state(c),name=c.attackState,t=c.animTime;
+    const knee=name==='一技能3段',ult=name==='奥义1'||name==='奥义2';
+    if(!knee&&!ult)return false;
+    const spec=w.timelines.lee10[name];
+    if(ult && !s.event && t>=spec.t){
+      act.contacts.push(sourceStrike(c,w,spec).hitTargets);s.event=1;
+    }
+    if(ult && s.event===1 && t>=.73 && t<.9){
+      const victim=w.findNearestEnemy(c);
+      if(valid(victim)&&act.contacts[0].has(victim)&&victim.hitState==='浮空'){
+        s.token=remember(victim);
+        const duration=((name==='奥义1'?7.58:8.47)-t)/c.timelines[name].speed+.24;
+        victim.grabFollow(c,null,'抓取受击1',duration,'李莲华',c.facing,1.6*c.facing,2);
+        if(victim.followGrabOwner===c)s.event=2;
+      }
+    }
+    if(ult && t>=.9 && s.event===1){
+      c.armorLevel=0;enter(c,w,'奥义取消','奥义','未抓中');return true;
+    }
+    const foe=target(c,w);
+    if(knee && !s.event && t>=rules.wrap){
+      s.event=1;
+      if(foe && Math.abs(foe.baseY-c.baseY)<1.7 && Math.abs(foe.baseX-c.baseX)<=rules.range &&
+          foe.airHeight<=8 && ['浮空','僵直'].includes(foe.hitState)){
+        c.facing=Math.sign(foe.baseX-c.baseX)||c.facing;
+        w.spawnGrabBox({owner:c,label:name,x:foe.baseX,y:c.baseY,w:2,h:2,airRange:[0,8],
+          duration:1/60,dmg:0,power:2,orbType:'一技能',grabTag:'忍战李一技能抓取',
+          grabEff:'跟随抓取',grabOffsetX:c.facing*1.8,grabHeight:1.5,grabTime:rules.grab,grabAnim:'抓取受击1'});
+      }
+    }
+    if(!foe || foe.hitState!=='抓取'||foe.followGrabOwner!==c)return true;
+    if(knee && s.event===1 && t>=spec.t && foe.grabTag==='忍战李一技能抓取'){
+      sourceStrike(c,w,spec);s.event=2;
+    }
+    if(ult && s.event>=2 && foe.grabTag==='李莲华'){
+      const times=name==='奥义1'?[1.07,1.5,6.95,7.58]:[1.07,1.5,3,6,8.47];
+      if(t>=times[s.event-2]){
+        const last=s.event-2===times.length-1;
+        w.spawnAttackBox({owner:c,label:name,x:foe.baseX,y:foe.baseY,w:3,h:2,airRange:[0,8],
+          duration:1/60,dmg:last?900:260,orbType:'奥义',power:3,hitVfxType:'打击',
+          breakGrabTag:last?'李莲华':'',vsGrab:{eff:'击落',param:22,anim:'空中受击1'},
+          shakeType:'单次',shakeParam:last?3:1,hitVfxParam:last?5:2});
+        s.event++;
+      }
+    }
+    return true;
+  }
+  return {...base,hpPerBar:rules.hpPerBar,
+    init(c){base.init(c);c.kitState.lee=make()},
+    tickReserve(c,dt,reset){if(reset){const s=state(c);s.charges=rules.stock;s.reload=s.cd3=0}},
+    onOwnerDeath(c){c.kitState.lee=make();c.energy=0;c.kitState.action=null},
+    onHealthLoss(c,loss){
+      const s=state(c);
+      if(s.boost||loss<=0||c.isDead||c.hp<=0)return;
+      c.meterUnits+=loss;
+      if(c.meterUnits>=rules.hpPerBar){s.boost=rules.burst;c.energy=0}
+    },
+    onHitCallback(c,tag,t,w){base.onHitCallback(c,tag,t,w)},
+    useSkill1(c,w,ctx){return press(c,w,1,ctx)},
+    useSubSkill1(c,w,ctx){return press(c,w,3,ctx)},
+    useSkill2:wind,
+    useUlt(c,w){return c.attackState==='无'||c.cancel.ult?lotus(c,w,'O'):false},
+    useAttack(c,w,ctx){
+      const s=state(c);
+      if(s.windEnd>s.tick && ctx.justPressed && (c.attackState==='无'||c.kitState.action?.type==='二技能')){
+        const name=s.air?'普攻4段':'普攻3段';
+        clear(c);enter(c,w,name,'普攻','瞬风');return true;
+      }
+      return base.useAttack(c,w,ctx);
+    },
+    update(c,dt,w){
+      tick(c,w,dt);
+      const a=c.kitState.action,s=state(c);
+      if(a && a.move.anim===c.attackState && c.hitState==='无'){
+        if(c.isFrozen||w.battleTimeStop)return;
+        if(special(c,w,a))return;
+        if(/^一技能[12]段$/.test(c.attackState)&&!a.locked){
+          const victim=w.findNearestEnemy(c);
+          if(valid(victim)&&a.contacts.some(set=>set.has(victim))){s.token=remember(victim);a.locked=true}
+        }
+      }
+      base.update(c,dt,w);
+    }
+  };
+}
 
 
   /* ===== src/engine/characters/six.js ===== */
@@ -12838,29 +13269,40 @@ const expansionKits = (() => {
     mark(ch,oldX,oldY);
     ch.setInvuln(.18);
   }
+  // Follow-ups are permissions from one action, independent of orb credit and cooldown.
+  function canFollow(ch,w,slot){
+    const a=ch.kitState.action,m=kits[ch.charId][slot-1],t=w.findNearestEnemy(ch);
+    if(!m.follow||!a||a.move.anim!==m.anim||ch.attackState!==m.anim||
+        ch.hitState!=='无'||ch.isDead||!valid(t)||ch.animTime<m.times[0])return false;
+    return a.contacts.some(set=>set.has(t)) && a.victim?.slot===t.slot &&
+      a.victim.life===t.lifeEpoch && a.victim.subs===t.stats.subsUsed;
+  }
   function cast(ch,w,slot,ctx) {
     const key='s'+slot, type=slot===1?'一技能':'二技能';
     const id=ch.charId, s=ch.kitState, a=s.action;
     const air=ch.airHeight>.1 || ch.isJumping;
     let move=kits[id][slot-1];
-    if (id==='kurama' && slot===2 && ctx.justPressed && s.follow>0)
-      return followFox(ch,w,2);
-    if (id!=='kurama' && move.follow && ctx.justPressed && ch[key+'Hit'] &&
-        ch.attackState===move.anim && ch.animTime>=move.times[0]) {
+    if (id==='kurama' && ctx.justPressed && s.follow>0 && (slot===2||ch.cd.s1<=0))
+      return followFox(ch,w,slot===1?3:2);
+    if (id!=='kurama' && ctx.justPressed && canFollow(ch,w,slot)) {
       begin(ch,w,move.follow,type,ch.config.audio.a3);
       return true;
     }
     const heldGrab=id==='pain' && slot===2 && a?.confirmed && ch.attackState==='普攻4段';
     if (ch.cd[key]>0 || (ch.attackState!=='无' && !ch.cancel[key] && !heldGrab)) return false;
-    if (id==='madara' && slot===2 && s.fire>0 && !s.boost) {
+    if (id==='madara' && slot===2 && s.fire>0 && !s.boost &&
+        Math.abs(ch.baseY-s.fireY)<=2 && Math.abs(ch.baseX+5.4*ch.facing-s.fireX)<=(12+s.fireWidth)/2) {
       move=skill('二技能2段',13,[.18,.36,.59],1080,12,{pull:true});
       s.fire=0;
     }
     if(id==='minato') {
       if(s.charge>=3) {
         s.charge=0;
-        move=clip(slot===1?'一技能金身飞雷神':air?'二技能金身螺旋丸':'二技能金身抓取');
-      } else if(slot===1) move=skill('一技能1段',8,[.26],120,11,{pull:true});
+        move=clip(slot===1?'一技能金身飞雷神':'二技能金身螺旋丸');
+      } else {
+        s.charge++;
+        if(slot===1)move=skill('一技能1段',8,[.26],120,11,{pull:true});
+      }
     }
     if(id==='pain' && slot===2) ch.setInvuln(.24);
     if(id==='kurama' && slot===2 && air)
@@ -12878,13 +13320,22 @@ const expansionKits = (() => {
     ch.setCooldown(type,kits[id][slot-1].cd);
     begin(ch,w,move,type,ch.config.audio[key]);
     if(move.anim==='一技能丸跑')ch.startSpeedOverride(ch.moveSpeed*.7);
+    if(move.anim==='二技能金身螺旋丸'&&!air)s.action.goldGround=true;
     if(heldGrab) s.action.breakTag='超哥普攻1';
     return true;
   }
   function followFox(ch,w,slot) {
     const s=ch.kitState;
+    const foe=w.findNearestEnemy(ch);
+    if(!valid(foe)||s.foxSlot!==foe.slot||s.foxEpoch!==foe.lifeEpoch||s.foxSubs!==foe.stats.subsUsed)return false;
     if (!s.follow || (ch.attackState!=='无' && !['二技能1段','二技能空中'].includes(ch.attackState))) return false;
     s.follow=0;
+    if(slot===3){
+      ch.setCooldown('一技能',kits.kurama[0].cd);
+      begin(ch,w,skill('组合技一',0,[.25],kits.kurama[0].damage,7),'一技能',ch.config.audio.s1);
+      s.action.combo=true;
+      return true;
+    }
     begin(ch,w,slot===1?skill('子技能一1段',0,[.25,.6,1.15],550,10):kits.kurama[1].follow,
       '二技能',ch.config.audio.a3);
     return true;
@@ -13038,11 +13489,12 @@ const expansionKits = (() => {
       a.confirmed=true;
       if(id==='minato' && !name.includes('金身') && a.type!=='奥义'){
         mark(ch,foe.baseX,foe.baseY);
-        if((a.type!=='普攻' && name!=='一技能命中连段')||name==='普攻5段')s.charge=Math.min(3,s.charge+1);
       }
-      if(id==='madara' && a.type==='一技能' && !s.boost)s.fire=4;
 
-      if(id==='kurama' && ['二技能1段','二技能空中'].includes(name))s.follow=1.6;
+
+      if(id==='kurama' && ['二技能1段','二技能空中'].includes(name)){
+        s.follow=1.6;s.foxSlot=foe.slot;s.foxEpoch=foe.lifeEpoch;s.foxSubs=foe.stats.subsUsed;
+      }
       if((id==='pain'||id==='kurama') && name==='普攻4段' && foe.hitState!=='抓取'){
         const tag=id==='pain'?'超哥普攻1':'九尾抓取';
         foe.grabFollow(ch,null,'抓取受击1',2.1,tag,ch.facing,1.6*ch.facing,1);
@@ -13051,6 +13503,7 @@ const expansionKits = (() => {
       }
     }
     if(id==='minato'){
+      if(a.goldGround && hold && t>=.2)return next(clip('二技能金身抓取'));
       if(slide && s.markTime>0 && !s.lock && (name==='一技能1段'||name==='二技能1段')){
         swap(ch);s.lock=2;
         return next(clip('技能换位后摇'));
@@ -13063,6 +13516,7 @@ const expansionKits = (() => {
         if(hit){faceAt(ch,foe,1);return next(clip('一技能命中连段'));}
       }
       if(name==='一技能高跳' && input?.jp.skill2 && ch.cd.s2<=0 && ch.airHeight>.1){
+        s.charge=s.charge>=3?0:s.charge+1;
         ch.setCooldown('二技能',11); ch.s2Hit=false;
         begin(ch,w,clip('二技能金身螺旋丸'),'二技能',ch.config.audio.s2);
         return true;
@@ -13129,6 +13583,37 @@ const expansionKits = (() => {
       return next(skill('一技能长按',0,[.39,.66,.95],850,14));
     if(id==='madara' && name==='二技能1段' && !a.index && hold && t>=.25)
       return next(skill('二技能2段',0,[.23,.59],920,12,{dash:7,pull:true}));
+    if(id==='madara' && name==='二技能1段' && !a.riding && t>=.26){
+      a.riding=true;
+      ch.jump(4,15,10);
+    }
+    if(a.riding && input?.jp.attack){ch.land();ch.endAttack();return true}
+    if(name==='秘卷反弹'&&ch.isShield){
+      if(input?.jp.attack){
+        ch.endShield();
+        begin(ch,w,skill('普攻5段',0,[.3],245,4.5,{dash:1}),'普攻',ch.config.audio.a5);
+        return true;
+      }
+      if(t>=1.5769231){ch.endShield();ch.endAttack();return true}
+    }
+    if((name==='组合技一'||name==='组合技二')&&
+       (!valid(foe)||foe.lifeEpoch!==s.foxEpoch||foe.stats.subsUsed!==s.foxSubs||foe.slot!==s.foxSlot)){
+      ch.endAttack();return true;
+    }
+    if(a.combo && a.index){
+      if(!a.confirmed && t>a.move.times[0]+.1){ch.endAttack();return true}
+      if(a.confirmed && name==='组合技一' && !a.gripped){
+        if(!valid(foe)||foe.hitState!=='僵直'){ch.endAttack();return true}
+        foe.grabFollow(ch,null,'抓取受击1',1.6,'微型尾兽玉',ch.facing,2*ch.facing,1);
+        a.gripped=true;
+      }
+      if(a.confirmed && name==='组合技一' && t>=.95){
+        if(foe.followGrabOwner!==ch||foe.hitState!=='抓取'){
+          ch.endAttack();return true;
+        }
+        return next(skill('组合技二',0,[.5,1.05,1.2],kits.kurama[1].follow.damage,7,{breakTag:'微型尾兽玉'}));
+      }
+    }
     if(id==='jiraiya')return jiraiyaBranch(ch,w,a,next);
     return false;
   }
@@ -13154,16 +13639,28 @@ const expansionKits = (() => {
         ch.baseX+=Math.min(move.dash,d-2)*ch.facing;
       }
     }
+    if(ch.charId==='madara'&&type==='一技能'&&!ch.kitState.boost){
+      Object.assign(ch.kitState,{fire:4,fireX:ch.baseX+ch.facing*move.reach*.45,fireY:ch.baseY,fireWidth:move.reach});
+    }
     const dir=ch.facing;
     const offset=move.repel?0:move.reach*.45;
-    const lift=last && !move.pull && !move.follow && (!basic || move.finisher);
-    const launch={eff:'击飞',param:lift?10:5,anim:'空中受击1'};
+    const lift=last && (!act.combo||type==='组合技') && !move.pull && !move.follow && (!basic || move.finisher);
+    const launch=last&&move.slam?{eff:'击落',param:move.slam,anim:'空中受击1'}:{eff:'击飞',param:lift?10:5,anim:'空中受击1'};
     const heavy=lift || (last && move.damage>600);
+    let x=ch.baseX+offset*dir,width=move.reach*(move.repel?2:1);
+    if(move.anim==='奥义长按'&&ch.charId==='kurama'){
+      const span=WORLD.MAP_X_MAX-WORLD.MAP_X_MIN;
+      const zone=ch.command?.held.down?0:Math.sign(ch.inputDir.x);
+      if(last||zone||ch.command?.held.down){
+        width=last?span:span/3;
+        x=WORLD.MAP_X_MIN+span/2+(last?0:zone*width);
+      }
+    }
     return w.spawnAttackBox({
       breakGrabTag:act.breakTag||move.breakTag||'',vsGrab:lift?launch:{eff:'僵直',param:.65,anim:'地面受击1'},
-      owner:ch,label:ch.currentAnim,x:ch.baseX+offset*dir,y:ch.baseY,
-      w:move.reach*(move.repel?2:1),h:ult?4:move.repel?3:2,airRange:[0,10],duration:.075,
-      dmg:Math.round(move.damage/move.times.length),orbType:type,power:ult?3:basic?0:1,
+      owner:ch,label:ch.currentAnim,x,y:ch.baseY,
+      w:width,h:ult?4:move.repel?3:2,airRange:[0,10],duration:.075,
+      dmg:Math.round(move.damage/move.times.length),orbType:type==='组合技'?'暂无':type,power:ult?3:basic?0:1,
       vsStand:lift?launch:{eff:'僵直',param:ult ? .95 : .68,anim:'地面受击1'},vsAir:launch,vsGround:launch,
       pullEff:move.pull?'水平吸附':'暂无',pullX:(2-offset)*dir,pullTime:.4,pullSpd:30,
       kbEff:move.repel?'水平击退':'暂无',kbDir:move.repel && enemy ? (Math.sign(enemy.baseX-ch.baseX)||dir)*dir : 1,kbSpd:24,kbDrag:36,
@@ -13172,6 +13669,7 @@ const expansionKits = (() => {
     });
   }
   const kit = {
+    canFollow,
     onHitCallback(ch, tag, target) {
       if(ch.charId==='jiraiya' && tag==='仙自普攻标记' && valid(target)){
         ch.kitState.markSlot=target.slot;
@@ -13198,6 +13696,48 @@ const expansionKits = (() => {
       }
     },
     onOwnerDeath(ch) { if(ch.charId==='jiraiya')ch.kitState.partner=null; },
+    updateArmor(ch){
+      if(ch.charId!=='madara')return;
+      const s=ch.kitState;
+      if(s.boost>0){ch.armorLevel=3;s.susanoArmor=true}
+      else if(s.susanoArmor){
+        s.susanoArmor=false;
+        if(!ch.isShield&&!['奥义','秘卷','通灵'].includes(ch.attackState))ch.armorLevel=ch.isSuperArmor?2:0;
+      }
+    },
+    useScroll(ch,w){
+      const fan=ch.charId==='madara'&&ch.scrollKey==='反';
+      if(!fan&&!(ch.charId==='kurama'&&ch.scrollKey==='复'))return null;
+      if(ch.hitState!=='无'||ch.cd.scroll>0||ch.isFrozen||(ch.attackState!=='无'&&!ch.cancel.item))return false;
+      ch.land();
+      if(fan){
+        begin(ch,w,clip('秘卷反弹'),'秘卷');
+        ch.setCooldown('秘卷',25);
+        ch.startShield(.5);
+      }else{
+        begin(ch,w,clip('仙人模式'),'秘卷');
+        for(const k of ['s1','s2','sub'])ch.cd[k]=Math.max(0,ch.cd[k]-5);
+        castScrollEffect(ch,'散',w);
+      }
+      return true;
+    },
+    onDamaged(ch,w){
+      if(ch.attackState!=='秘卷反弹'||!ch.isShield||ch.isDead)return;
+      ch.endShield();
+      ch.changeUltPoints(1);
+      ch.setCooldown('秘卷',18);
+      ch.animTime=1.5769231;
+      ch.kitState.action.move=skill('秘卷反弹',0,[1.8461539],500,9,{repel:true});
+    },
+    dragonUlt(ch,w,ctx){
+      if(ch.charId!=='madara'||!ctx.justPressed||ch.ultPoints<2||ch.hitState!=='无'||
+         !ch.kitState.action?.riding||ch.attackState!=='二技能1段'||ch.airHeight<=.1)return false;
+      ch.ultPoints-=2;
+      ch.land();
+      begin(ch,w,skill('组合技',0,[1.6,2.5,3.3,4.3,5.75],1950,9),'组合技',ch.config.audio.ult);
+      ch.kitState.action.combo=true;
+      return true;
+    },
     useSubSkill1:sub,
     useSkill1(ch,w,ctx) { return cast(ch,w,1,ctx); },
     useSkill2(ch,w,ctx) { return cast(ch,w,2,ctx); },
@@ -13230,9 +13770,14 @@ const expansionKits = (() => {
       const state=ch.kitState;
       if(ch.charId==='jiraiya')updatePartner(ch,w,dt);
       if(!ch.isFrozen)for(const k of ['boost','markTime','follow','lock','fire'])state[k]=Math.max(0,state[k]-dt);
+      if(ch.charId==='madara'&&ch.isShield&&ch.attackState!=='秘卷反弹')ch.endShield();
       if(ch.hitState!=='无')state.follow=0;
+      if(state.follow>0){
+        const t=w.findNearestEnemy(ch);
+        if(!valid(t)||t.slot!==state.foxSlot||t.lifeEpoch!==state.foxEpoch||t.stats.subsUsed!==state.foxSubs)state.follow=0;
+      }
       if(state.reserve && ch.isSpeedOverride && ch.attackState!=='一技能丸跑')ch.stopSpeedOverride();
-      if(ch.attackState==='无' && state.action && ch.isJumping && ch.hitState==='无')ch.land();
+      if(ch.attackState==='无' && state.action && (ch.isJumping||state.action.riding) && ch.hitState==='无')ch.land();
       if(w.roundIntro?.phase==='countdown' && ch.attackState==='无') {
         ch.enterAttackStage('出场','出场',0,false,w);
       } else if(ch.attackState==='出场' && w.isFighting) {
@@ -13249,9 +13794,14 @@ const expansionKits = (() => {
         return;
       }
       if(ch.isFrozen)return;
+      if(ch.charId==='pain'&&ch.attackState==='二技能2段'&&ch.animTime<=act.move.times.at(-1)&&!ch.isInvuln)ch.setInvuln(dt*2);
       if(branch(ch,w,act)){
         if(ch.command?.jp.attack)ch.command.consume('attack');
         return;
+      }
+      if(act.move.follow&&!act.victim){
+        const t=w.findNearestEnemy(ch);
+        if(t)act.victim={slot:t.slot,life:t.lifeEpoch,subs:t.stats.subsUsed};
       }
       if (act.strikes) {
         // Do not run past a close opponent during the windup.
@@ -13296,7 +13846,7 @@ const expansionKits = (() => {
       if(act.type==='普攻' && !act.sourceWindow && ch.animTime>=ch.timelines[ch.currentAnim].duration*.56) ch.cancel.attack=true;
     }
   };
-  return Object.fromEntries(Object.keys(kits).map(id=>[id,kit]));
+  return Object.fromEntries(Object.keys(kits).map(id=>[id,id==='lee'?makeLeeKit(kit,{begin,skill,sourceStrike,valid}):kit]));
 })();
 
 
@@ -13456,7 +14006,7 @@ class GameController {
   }
 
   canEquipScroll(id, key) {
-    return (key !== '反' || id === 'white_mask') && this.rosterData.scrolls.some(s => s.key === key);
+    return (key !== '反' || id === 'white_mask' || id === 'madara') && (key !== '复' || id === 'kurama') && this.rosterData.scrolls.some(s => s.key === key);
   }
 
   scrollFor(side, id) {
@@ -13613,6 +14163,8 @@ class GameController {
   }
 
   releaseBattle() {
+    this.renderer?.particleRunner?.clear?.();
+    this.renderer?._activeEmitterKeys?.clear();
     this.world = this.p1 = this.p2 = null;
   }
 
@@ -13643,8 +14195,9 @@ class GameController {
     this.normalizeSelection();
     const rankedOpp = this.prepareOpponent();
     this.pendingRanked = null;
-    if (rankedOpp) this.aiP2?.setRankedScore(rankedOpp.score);
-    else this.aiP2.setDifficulty(this.settings.gameplay.aiDifficulty ?? 4);
+    // Don't carry reaction timers or decisions across rematches.
+    this.aiP2 = new AIController(this.settings.gameplay.aiDifficulty ?? 4);
+    if (rankedOpp) this.aiP2.setRankedScore(rankedOpp.score);
     this.screen = 'battle';
     this._accum = 0;
     this.paused = false;
@@ -13873,6 +14426,8 @@ class GameController {
     }
 
     if (this.mode === 'training') {
+      // Don't let persistent summons strike while the owner waits to respawn.
+      this.world.invalidateTrainingEntities(deadChar);
       if (isUltKo && killer) {
         this.world.triggerUltFinisher(killer, deadChar);
         this.world.ultFinisher.duration = 2.6;
@@ -14004,6 +14559,12 @@ class GameController {
       p2Input = this.aiP2.think(this.p2, dt, this.world, null);
     }
 
+    const w=this.world;
+    if(this.mode==='training'){
+      const on=this.settings.gameplay.showHitboxes;
+      if(on && !w.traceHit)w.traceHit=e=>{if(e.reason!=='already-hit')w.lastContact=e};
+      if(!on){w.traceHit=null;w.lastContact=null}
+    }
     this.world.step(dt, { p1: p1Input, p2: p2Input });
 
     if (this.mode !== 'training' && this.world.isFighting && this.world.roundTimer <= 0) {
@@ -14043,14 +14604,18 @@ async function boot() {
 
   try {
     if (statusEl) statusEl.textContent = '正在加载 woxiao火影 核心资源...';
-    const [defaultSettings, rosterData, animTimelines, extraStrikes, jiraiyaPartner] = await Promise.all([
+    const [defaultSettings, rosterData, animTimelines, extraStrikes, jiraiyaPartner, lee10, moves] = await Promise.all([
       loadJson('data/settings.json'),
       loadJson('data/roster.json'),
       loadJson('data/anim_timelines.json'),
       loadJson('data/extra_strikes.json'),
       loadJson('data/jiraiya_partner.json'),
+      loadJson('data/lee10.json'),
+      loadJson('data/moves10.json'),
     ]);
 
+    rosterData.moves=moves;
+    animTimelines.lee10=lee10;
     animTimelines.jiraiyaPartner = jiraiyaPartner;
     for (const [id, actions] of Object.entries(extraStrikes)) {
       for (const [name, strikes] of Object.entries(actions)) {
