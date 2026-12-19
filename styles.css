@@ -1463,7 +1463,13 @@ body.mobile-compact .kb-tag { display: none; }
 .netplay #netStats {display:block}
 .netplay:has(#selectScreen:not(.hidden)) #netStats {display:none}
 #netStats.warn {color:#ffce74}
-#netInvite[hidden] {display:none}
+#netInvite[hidden],#lanShare,#netDialog.lan-choice #netCode,#netDialog.lan-pairing :is(p,label,.net-create,.net-enter) {display:none}
+#netDialog.lan-pairing #lanShare {display:flex; align-items:center; gap:4%; margin-top:var(--room-gap); line-height:1.4}
+#lanQR,#lanVideo {width:min(54%,54vmin); aspect-ratio:1; image-rendering:pixelated; background:#05080e; object-fit:cover}
+#lanShare aside {flex:1; min-width:0; display:grid; gap:6px}
+#lanShare strong {color:#ffda94; font-size:.95em}
+#netDialog #lanShare button {padding:6px 2px;font-size:.9em}
+#lanShare [hidden] {display:none!important}
 /* The modal and HUD are outside the rotated stage. */
 body.force-landscape #netDialog {
   inset:50% auto auto 50%;

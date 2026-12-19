@@ -7,7 +7,7 @@
 <meta name="author" content="原作 许沐沐XuMumu">
 <meta name="description" content="woxiao火影 好友对战版，支持 1v1 和 3v3 双人房间。">
 <link rel="icon" href="data:image/svg+xml,%3Csvg viewBox='0 0 32 32' fill='none'%3E%3Crect width='32' height='32' rx='6' fill='%23dc2626'/%3E%3Ccircle cx='16' cy='16' r='9' stroke='%23fde047' stroke-width='3'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="styles.css?v=duel32-slim1-six1-slots" />
+<link rel="stylesheet" href="styles.css?v=duel32-slim1-six1-slots-lan1" />
 </head>
 <body>
   <div id="appShell">
@@ -492,15 +492,26 @@
     }, 3500);
   </script>
   <script defer src="dist/game_data.js?v=hit43"></script>
+  <script defer src="vendor/lan-qr.js"></script>
   <script defer src="vendor/peerjs.min.js"></script>
-  <script defer src="dist/game_bundle.js?v=combat05"></script>
+  <script defer src="dist/game_bundle.js?v=combat05-lan1"></script>
 <dialog id="netDialog" aria-labelledby="netHeading">
   <header><h2 id="netHeading">好友联机</h2><small>VER 1.0</small><button id="netClose" class="btn-chip">返回　×</button></header>
   <p>原作 许沐沐XuMumu · 请使用同一版本与线路。<br>直连可能向对方显示 IP，请只邀请好友。</p>
-  <label>联机线路 <select class="ui-select" id="netRoute"><option value="relay">Cloudflare（备用）</option><option value="sg" id="netSG">新加坡 · 优先直连</option><option value="direct">好友直连（备用）</option></select></label>
+  <label>联机线路 <select class="ui-select" id="netRoute"><option value="lan">手机局域网 · 互扫</option><option value="relay">Cloudflare（备用）</option><option value="sg" id="netSG">新加坡 · 优先直连</option><option value="direct">好友直连（备用）</option></select></label>
   <div class="net-create"><button id="netOne" class="btn-primary blue">创建 1v1</button><button id="netThree" class="btn-primary">创建 3v3</button></div>
   <div class="net-enter"><input id="netCode" aria-label="8 位房间码" placeholder="好友的 8 位房间码" maxlength="8" autocomplete="off" spellcheck="false"><button id="netJoin" class="btn-secondary">加入房间</button></div>
   <button id="netInvite" class="btn-chip" hidden>复制邀请链接</button>
+  <section id="lanShare">
+    <canvas id="lanQR" aria-label="局域网配对二维码"></canvas>
+    <video id="lanVideo" autoplay muted playsinline hidden></video>
+    <aside>
+      <strong id="lanStep"></strong>
+      <button id="lanScan" type="button">扫码</button>
+      <button id="lanCopy" type="button">复制配对码</button>
+      <button id="lanPaste" type="button">输入对方配对码</button>
+    </aside>
+  </section>
   <output id="netStatus" aria-live="polite"></output>
 </dialog>
 <output id="netStats"></output>

@@ -10289,6 +10289,199 @@ class GameRenderer {
 }
 
 
+  /* ===== src/phone-duel.js ===== */
+// Pair an ordered data channel without a signaling server or public ICE servers.
+class PhoneDuel {
+  constructor(duel,mode) {
+    this.duel=duel;
+    this.mode=mode;
+    this.session=mode?crypto.getRandomValues(new Uint32Array(2)).join('-'):null;
+  }
+  active(){ return this.duel.peer===this && !this.closed; }
+  stopCamera(){
+    ++this.scanId;
+    clearTimeout(this.scanTimer);
+    this.stream?.getTracks().forEach(t=>t.stop());
+    this.stream=null;
+    $('lanVideo').srcObject=null;
+    $('lanVideo').hidden=true;
+    $('lanQR').hidden=false;
+  }
+  destroy(){
+    this.closed=true;
+    clearTimeout(this.timer);
+    this.channel?.close();
+    this.pc?.close();
+  }
+  fail(message){
+    if(this.active()) this.duel.fail(message);
+  }
+  async begin(){
+    this.scanId=0;
+    this.stopCamera();
+    $('lanQR').width=256;
+    $('lanCopy').hidden=true;
+    $('lanScan').hidden=$('lanPaste').hidden=true;
+    $('lanScan').textContent='重新扫码';
+    $('lanStep').textContent=this.mode?'正在生成房间码':'第一步 · 扫房主的码';
+    $('netStatus').textContent='正在加载对战资源，请保持前台。';
+    $('lanScan').onclick=()=>this.scan();
+    $('lanPaste').onclick=()=>{
+      const text=prompt('粘贴对方的完整配对码');
+      if(text) this.accept(text.trim());
+    };
+    $('lanCopy').onclick=async()=>{
+      try {await navigator.clipboard.writeText(this.code);$('netStatus').textContent='已复制，只发给本局好友。'}
+      catch {prompt('长按复制配对码',this.code)}
+    };
+    try {
+      this.pc=new RTCPeerConnection({iceServers:[]});
+      this.pc.onconnectionstatechange=()=>{
+        if(this.pc.connectionState==='failed') this.fail('局域网连接失败，请检查 Wi-Fi 设备隔离或更换热点。');
+      };
+      if(this.mode) this.bind(this.pc.createDataChannel('duel',{ordered:true}));
+      else this.pc.ondatachannel=e=>this.bind(e.channel);
+      if(!await this.duel.game.ui.prepareBattle() || !this.active()){
+        return this.fail('资源加载失败，请联网重试。');
+      }
+      if(this.mode) await this.describe();
+      else {
+        $('lanScan').hidden=$('lanPaste').hidden=false;
+        $('netStatus').textContent='对准房主二维码，识别后再让房主扫你的回执。';
+        await this.scan();
+      }
+    } catch {this.fail('无法创建本地连接，请使用支持 WebRTC 的系统浏览器。')}
+  }
+  async describe(){
+    const pc=this.pc;
+    await pc.setLocalDescription(this.mode?await pc.createOffer():await pc.createAnswer());
+    if(pc.iceGatheringState!=='complete') await new Promise(resolve=>{
+      const timer=setTimeout(resolve,3500);
+      pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==='complete'){clearTimeout(timer);resolve()}};
+    });
+    if(!this.active()) return;
+    const sdp=pc.localDescription.sdp;
+    if(!sdp.includes(' typ host'))return this.fail('未获得局域网地址，请允许浏览器访问本地网络。');
+    const text=JSON.stringify([this.session,sdp]);
+    const zipped=typeof CompressionStream==='function';
+    let bytes=new TextEncoder().encode(text);
+    if(zipped)bytes=new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+    if(!this.active())return;
+    this.code='WX1'+(this.mode?'O':'A')+(zipped?'Z':'R')+btoa(String.fromCharCode(...bytes));
+    const qr=new LanQR.QR(0,0);
+    qr.addData(this.code);
+    qr.make();
+    const n=qr.getModuleCount(),canvas=$('lanQR');
+    canvas.width=canvas.height=(n+8)*6;
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle='#000';
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(qr.isDark(y,x))ctx.fillRect(24+6*x,24+6*y,6,6);
+    $('lanCopy').hidden=false;
+    $('lanScan').hidden=$('lanPaste').hidden=!this.mode;
+    $('lanScan').textContent='扫好友回执';
+    $('lanStep').textContent=this.mode?'第一步 · 好友扫此码':'第二步 · 房主扫此码';
+    $('netStatus').textContent=this.mode?'好友生成回执后，点「扫好友回执」。':'保持此页面，等房主扫码。';
+  }
+  async scan(){
+    if(!this.active() || this.busy)return;
+    this.stopCamera();
+    const id=this.scanId;
+    const current=()=>this.active() && id===this.scanId;
+    try {
+      const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280}},audio:false});
+      if(!current()){stream.getTracks().forEach(t=>t.stop());return}
+      const video=$('lanVideo');
+      this.stream=video.srcObject=stream;
+      video.hidden=false;
+      $('lanQR').hidden=true;
+      await video.play();
+      const canvas=document.createElement('canvas');
+      const ctx=canvas.getContext('2d',{willReadFrequently:true});
+      const read=()=>{
+        if(!current())return;
+        const size=Math.min(video.videoWidth,video.videoHeight,900);
+        if(size>0){
+          canvas.width=canvas.height=size;
+          const side=Math.min(video.videoWidth,video.videoHeight);
+          ctx.drawImage(video,(video.videoWidth-side)/2,(video.videoHeight-side)/2,side,side,0,0,size,size);
+          const result=LanQR.decode(ctx.getImageData(0,0,size,size).data,size,size,{inversionAttempts:'dontInvert'});
+          if(result?.data?.startsWith('WX1'))return void this.accept(result.data);
+        }
+        this.scanTimer=setTimeout(read,200);
+      };
+      read();
+    } catch {
+      if(current()){this.stopCamera();$('netStatus').textContent='无法开启相机，可改用配对码。请用 HTTPS 页面并允许相机。'}
+    }
+  }
+  async accept(code){
+    if(this.busy||!this.active())return;
+    this.busy=true;
+    this.stopCamera();
+    try{
+      if(code.length>4096 || !code.startsWith(this.mode?'WX1A':'WX1O'))throw Error();
+      const bytes=Uint8Array.from(atob(code.slice(5)),c=>c.charCodeAt(0));
+      let stream=new Blob([bytes]).stream();
+      if(code[4]==='Z')stream=stream.pipeThrough(new DecompressionStream('deflate'));
+      const reader=stream.getReader();
+      let text='';
+      while(true){
+        const {done,value}=await reader.read();
+        if(done)break;
+        text+=new TextDecoder().decode(value);
+        if(text.length>12000){reader.cancel();throw Error()}
+      }
+      const [id,sdp]=JSON.parse(text);
+      if(!/^\d{1,10}-\d{1,10}$/.test(id) || (this.mode && this.session!==id) ||
+         typeof sdp!=='string'|| !/^m=application /m.test(sdp) || /^m=(?!application )/m.test(sdp))throw Error();
+      if(!this.active())return;
+      await this.pc.setRemoteDescription({type:this.mode?'answer':'offer',sdp});
+      if(!this.active())return;
+      this.session=id;
+      if(!this.mode)return await this.describe();
+      $('lanStep').textContent='正在建立直连';
+      $('lanScan').hidden=$('lanPaste').hidden=true;
+      $('netStatus').textContent='请保持两台手机在同一网络。';
+      if(!this.duel.connected)this.timer=setTimeout(()=>this.fail('直连超时，请检查设备隔离或更换热点后重试。'),18000);
+    }catch {
+      if(this.active()){
+        this.busy=false;
+        $('netStatus').textContent='配对码不匹配，请重新扫描本局对方的码。';
+      }
+    }
+  }
+  bind(channel){
+    if(!this.active() || this.channel || channel.label!=='duel')return channel.close();
+    this.channel=channel;
+    const o=this.duel;
+    const conn=o.conn={
+      get open(){return channel.readyState==='open'},
+      send:m=>{if(conn.open)channel.send(JSON.stringify(m))},
+      close:()=>channel.close(),dataChannel:channel
+    };
+    channel.onclose=()=>this.fail('手机直连已断开，请重新扫码建房。');
+    channel.onmessage=e=>{
+      if(!this.active())return;
+      o.last=Date.now();
+      try{o.receive(JSON.parse(e.data),false)}catch{this.fail('联机数据异常，请双方刷新后重试。')}
+    };
+    channel.onopen=()=>{
+      if(!this.active())return;
+      clearTimeout(this.timer);
+      this.stopCamera();
+      o.last=Date.now();
+      if(this.mode){conn.send(['mode',this.mode]);o.select(this.mode)}
+      o.watch=setInterval(()=>{
+        if(!this.active())return;
+        if(Date.now()-o.last>20000)return this.fail('好友连接超时，请重新扫码。');
+        conn.send(['ping',performance.now(),'lan']);
+      },1000);
+    };
+  }
+}
+
+
   /* ===== src/online.js ===== */
 // The host polls both sides and sends an ordered stream of fixed-step inputs.
 // Only the host consumes key buffers. The guest renders its own simulation.
@@ -10374,6 +10567,7 @@ class OnlineDuel {
     this.dialog = $('netDialog');
     this.endpoint=(location.protocol==='file:' && window.__TEST_RELAY__) || DUEL_RELAY;
     this.sgEndpoint=(location.protocol==='file:' && window.__TEST_RELAY__) || SG_RELAY;
+    this.lan = false;
     $('netRoute').value=this.sgEndpoint?'sg':'relay';
     $('netSG').disabled=!this.sgEndpoint;
     $('netRoute').disabled=!this.endpoint;
@@ -10429,9 +10623,16 @@ class OnlineDuel {
 
     $('netOpen').onclick = () => {
       game.assets.unlockAudio();
-      $('netStatus').textContent = '两边选择相同线路，请保持页面在前台。';
+      routeChanged();
       this.dialog.showModal();
     };
+    const routeChanged = () => {
+      const local=$('netRoute').value==='lan';
+      this.dialog.classList.toggle('lan-choice',local);
+      $('netJoin').textContent=local?'扫码加入':'加入房间';
+      $('netStatus').textContent=local?'同一 Wi-Fi 下，房主建房，好友点扫码加入。':'两边选择相同线路，请保持页面在前台。';
+    };
+    $('netRoute').onchange=routeChanged;
     $('netOne').onclick = () => this.connect('1v1_pvp');
     $('netThree').onclick = () => this.connect('3v3_pvp');
     $('netJoin').onclick = () => {
@@ -10453,6 +10654,7 @@ class OnlineDuel {
     $('netCode').value=invite[2];
     const route=invite[1].toLowerCase();
     $('netRoute').value=route==='room'?'relay':route;
+    $('netRoute').onchange();
     $('netStatus').textContent='好友邀请已填入，点击加入房间。';
     if (!this.dialog.open) this.dialog.showModal();
   }
@@ -10589,6 +10791,10 @@ class OnlineDuel {
       this.savedOpponent = null;
     }
     const peer = this.peer;
+    if (this.lan && peer) {
+      peer.stopCamera();
+      $('lanScan').onclick=$('lanCopy').onclick=$('lanPaste').onclick=null;
+    }
     const notify = this.conn?.open;
     if (notify) this.conn.send(['bye']);
     this.closeP2P();
@@ -10610,6 +10816,8 @@ class OnlineDuel {
     this.lastReqAt=-Infinity;
     this.lastKeyResend=-Infinity;
     this.kaTick=0;
+    this.lan = false;
+    this.dialog.classList?.remove('lan-pairing');
     $('netInvite').hidden=true;
     $('btnResultRematch').disabled=false;
     $('btnResultRematch').textContent='再来一局';
@@ -10624,7 +10832,7 @@ class OnlineDuel {
     if (notify) setTimeout(()=>peer.destroy(),180);
     else peer?.destroy();
     $('netCode').readOnly = false;
-    $('netJoin').textContent = '加入房间';
+    $('netJoin').textContent = $('netRoute').value==='lan'?'扫码加入':'加入房间';
     this.dialog.close();
     document.body.classList.remove('netplay');
     document.querySelectorAll('.select-col').forEach(el => el.inert = false);
@@ -10746,6 +10954,16 @@ class OnlineDuel {
     dial();
   }
   connect(mode,attempt=0) {
+    if ($('netRoute').value==='lan') {
+      this.leave();
+      this.dialog.showModal();
+      this.lan=true;
+      this.guest=!mode;
+      this.dialog.classList.add('lan-pairing');
+      this.peer=new PhoneDuel(this,mode);
+      this.peer.begin();
+      return;
+    }
     const code = mode ? crypto.getRandomValues(new Uint32Array(1))[0].toString(16).padStart(8,'0')
                       : $('netCode').value.trim().toLowerCase();
     if (!/^[a-f0-9]{8}$/.test(code)) {
@@ -10885,7 +11103,7 @@ class OnlineDuel {
     this.label();
   }
   label() {
-    const link = this.p2pActive ? ' · P2P直连' : this.p2pTrying ? ' · P2P打洞中' : '';
+    const link = this.lan ? ' · 局域网' : this.p2pActive ? ' · P2P直连' : this.p2pTrying ? ' · P2P打洞中' : '';
     $('netInfo').textContent = this.game.mode.slice(0,3) + (this.guest ? ' · 你是 2P（右）' : ' · 你是 1P（左）') +
       link + (this.otherReady ? ' · 对方已准备' : ' · 对方选人中');
     $('p2ColTitle').textContent = '2P 出战阵容';
@@ -11106,7 +11324,7 @@ class OnlineDuel {
     if (op==='pong' && Number.isFinite(a)) {
       if (a === 0) return;
       const rtt = Math.max(0, Math.round(performance.now()-a));
-      const tag = (fromP2p || b === 'p2p') ? 'P2P直连' : '中继';
+      const tag = this.lan?'局域网':(fromP2p || b === 'p2p') ? 'P2P直连' : '中继';
       this.status((this.guest?'2P':'1P')+' · '+tag+' · '+rtt+' ms',rtt>120);
       return;
     }
