@@ -2291,6 +2291,7 @@ class CharacterEntity {
   }
 
   _refreshCooldowns(step, world) {
+    this.kit?.tickReserve?.(this,step,world.trainingInfiniteFire);
     if (world.trainingInfiniteFire) {
       this.cd.s1 = 0;
       this.cd.s2 = 0;
@@ -2571,6 +2572,7 @@ class CharacterEntity {
   }
 
   resetCooldownsAndHeal() {
+    this.kit?.tickReserve?.(this,0,true);
     this.hp = this.maxHp;
     this.hpTrail = this.maxHp;
     this.cd.sub = 0;
@@ -10610,7 +10612,7 @@ const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
-const DUEL_RULES = 'combat07-actions1';
+const DUEL_RULES = 'combat08-actions1';
 class OnlineDuel {
   constructor(game) {
     this.game = game;
@@ -12318,9 +12320,10 @@ class UIManager {
       note=s.boost>0?'须佐 '+Math.ceil(s.boost)+'s':s.fire>0?'木龙联动':'须佐需 2 点';
       if(s.boost>0 || local.ultPoints>=2)action=s.boost?'解除':'须佐';
     } else if(local.charId==='jiraiya'){
-      note=s.normal?'常态':'仙人';
-      if(!s.normal || s.sageReady)action=s.normal?'仙人':'常态';
-      else note+=' · 命中回仙';
+      note=(s.normal?'常态':'仙人')+' · 5A长按切换';
+      if(s.normal && s.markTime>0)note='常态 · 长按一技能回仙 '+Math.ceil(s.markTime)+'s';
+      if(local.attackState==='一技能丸跑')note='蓄丸 · 普攻出招';
+      if(local.attackState==='二技能针普')note='针地藏 · 普攻提前解除';
     } else if(local.charId==='kurama' && s.follow>0){
       action='追击'; note='二技能可再按';
     } else if(local.charId==='white_mask'){
@@ -12859,7 +12862,7 @@ const expansionKits = (() => {
     if(id==='madara' && s.boost>0)
       move=slot===1?skill('一技能1段（须佐）',10,[.36,.72,1.1],960,15):
         skill('二技能1段（须佐）',13,[.25,.55],1050,9,{repel:true});
-    if(id==='jiraiya' && slot===1 && air)move=clip('一技能超大玉');
+    if(id==='jiraiya' && !s.normal && slot===1 && air)move=clip('一技能超大玉');
     if(id==='jiraiya' && s.normal) {
       move=slot===1?clip(air?'一技能超大玉':'一技能丸跑'):
         skill('二技能针普',11,[.25,.55],590,5,{repel:true});
@@ -12868,6 +12871,7 @@ const expansionKits = (() => {
     ch[key+'Hit']=false;
     ch.setCooldown(type,kits[id][slot-1].cd);
     begin(ch,w,move,type,ch.config.audio[key]);
+    if(move.anim==='一技能丸跑')ch.startSpeedOverride(ch.moveSpeed*.7);
     if(heldGrab) s.action.breakTag='超哥普攻1';
     return true;
   }
@@ -12893,13 +12897,56 @@ const expansionKits = (() => {
       if(!s.boost)ch.ultPoints-=2;
       s.boost=s.boost?0:10;
       s.lock=1;
-    } else if(ch.charId==='jiraiya') {
-      if(s.normal && !s.sageReady)return false;
-      s.normal=!s.normal;
-      s.sageReady=false;
-      s.lock=.8;
     } else return false;
     return true;
+  }
+  // The two forms share items and ultimate points, but not skill cooldowns.
+  function changeJiraiya(ch) {
+    const s=ch.kitState;
+    for(const key of ['s1','s2']){
+      const other=s.reserve[key];
+      s.reserve[key]={left:ch.cd[key],max:ch.cdMax[key],hit:ch[key+'Hit']};
+      ch.cd[key]=other.left;
+      ch.cdMax[key]=other.max;
+      ch[key+'Hit']=other.hit;
+    }
+    s.normal=!s.normal;
+  }
+  function jiraiyaBranch(ch,w,a,next) {
+    const s=ch.kitState, name=a.move.anim, t=ch.animTime;
+    const input=ch.command;
+    if(name==='普攻5段'||name==='普攻5段普'){
+      // Check uninterrupted A from entry through the fourth animation event.
+      if(!input?.held.attack)a.tap=true;
+      if(!a.tap && !a.changed && t>=.45){
+        changeJiraiya(ch);
+        a.changed=true;
+      }
+    }
+    if(!s.normal && (name==='普攻4段'||name==='二技能荡') && t>=.32){
+      if(!a.jumped){a.jumped=true;ch.jump(2.6,12,8);}
+      ch.cancel.s1=true;
+    }
+    if(name==='一技能丸跑'){
+      const foe=w.findNearestEnemy(ch);
+      const marked=s.markTime>0 && valid(foe) && s.markSlot===foe.slot && s.markEpoch===foe.lifeEpoch;
+      if(input?.jp.attack || t>=1.3){
+        ch.stopSpeedOverride();
+        next(clip('一技能丸冲'));
+        const distance=foe?(foe.baseX-ch.baseX)*ch.facing:6;
+        if(distance>2)ch.dashHorizontal(Math.min(5,distance-2),25,25);
+        return true;
+      }
+      if(!a.released && marked && t>=.3 && t<.4){
+        ch.stopSpeedOverride();
+        changeJiraiya(ch);
+        s.markTime=0;
+        return next(clip('一技能超大玉'));
+      }
+    }
+    if(name==='二技能针普' && input?.jp.attack && t<.73)
+      return next(skill('二技能扎普',0,[.25,.56],730,7,{dash:4}));
+    return false;
   }
   function branch(ch,w,a) {
     const s=ch.kitState,id=ch.charId,t=ch.animTime,name=a.move.anim;
@@ -12917,8 +12964,8 @@ const expansionKits = (() => {
         if((a.type!=='普攻' && name!=='一技能命中连段')||name==='普攻5段')s.charge=Math.min(3,s.charge+1);
       }
       if(id==='madara' && a.type==='一技能' && !s.boost)s.fire=4;
-      if(id==='jiraiya' && s.normal)s.sageReady=true;
-      if (id==='kurama' && ['二技能1段','二技能空中'].includes(name))s.follow=1.6;
+
+      if(id==='kurama' && ['二技能1段','二技能空中'].includes(name))s.follow=1.6;
       if((id==='pain'||id==='kurama') && name==='普攻4段' && foe.hitState!=='抓取'){
         const tag=id==='pain'?'超哥普攻1':'九尾抓取';
         foe.grabFollow(ch,null,'抓取受击1',2.1,tag,ch.facing,1.6*ch.facing,1);
@@ -13005,18 +13052,7 @@ const expansionKits = (() => {
       return next(skill('一技能长按',0,[.39,.66,.95],850,14));
     if(id==='madara' && name==='二技能1段' && !a.index && hold && t>=.25)
       return next(skill('二技能2段',0,[.23,.59],920,12,{dash:7,pull:true}));
-    if(id==='jiraiya' && !s.normal && (name==='普攻4段'||name==='二技能荡') && t>=.32){
-      if(!a.jumped){a.jumped=true;ch.jump(2.6,12,8);}
-      ch.cancel.s1=true;
-    }
-    if(id==='jiraiya' && name==='一技能丸跑' && (!hold || slide || t>=.75)){
-      next(clip(t>=.55?'一技能超大玉':'一技能丸冲'));
-      const distance=foe?(foe.baseX-ch.baseX)*ch.facing:6;
-      if(distance>2)ch.dashHorizontal(Math.min(5,distance-2),25,25);
-      return true;
-    }
-    if(id==='jiraiya' && name==='二技能针普' && !a.index && (slide || hold && t>.18))
-      return next(skill('二技能扎普',0,[.25,.56],730,7,{dash:4}));
+    if(id==='jiraiya')return jiraiyaBranch(ch,w,a,next);
     return false;
   }
   function sourceStrike(ch,w,{box,reverse}) {
@@ -13059,25 +13095,47 @@ const expansionKits = (() => {
     });
   }
   const kit = {
-    onHitCallback(ch, tag) {
+    onHitCallback(ch, tag, target) {
+      if(ch.charId==='jiraiya' && tag==='仙自普攻标记' && valid(target)){
+        ch.kitState.markSlot=target.slot;
+        ch.kitState.markEpoch=target.lifeEpoch;
+        ch.kitState.markTime=5;
+      }
       if (ch.charId === 'lee' && tag === '忍战李一技能' && ch.attackState === '一技能1段') {
         // Follow the first launch through the second contact.
         ch.dashHorizontal(4, 42, 40);
       }
     },
-    init(ch) { ch.kitState={action:null,boost:0,charge:0,markTime:0,follow:0,lock:0,fire:0}; },
+    init(ch) {
+      ch.kitState={action:null,boost:0,charge:0,markTime:0,follow:0,lock:0,fire:0};
+      if(ch.charId==='jiraiya'){
+        ch.kitState.normal=false;
+        ch.kitState.reserve={s1:{left:0,max:10,hit:false},s2:{left:0,max:11,hit:false}};
+      }
+    },
+    tickReserve(ch,step,reset) {
+      if(!ch.kitState.reserve)return;
+      for(const cd of Object.values(ch.kitState.reserve)){
+        cd.left=reset?0:Math.max(0,cd.left-step);
+        if(!cd.left)cd.hit=false;
+      }
+    },
     useSubSkill1:sub,
     useSkill1(ch,w,ctx) { return cast(ch,w,1,ctx); },
     useSkill2(ch,w,ctx) { return cast(ch,w,2,ctx); },
-    useAttack(ch,w) {
+    useAttack(ch,w,ctx) {
       const count=ch.charId==='kurama'?5:kits[ch.charId][2][0];
       const prev=Number(ch.attackState.match(/^普攻(\d)段/)?.[1]||0);
-      if (ch.attackState!=='无' && (!prev || prev>=count || !ch.cancel.attack)) return false;
+      const act=ch.kitState.action;
+      const recovery=ch.charId==='jiraiya' && ctx.isFresh && act?.move.anim===ch.attackState &&
+        ['一技能','二技能'].includes(act.type) && (ch.cancel.s2 ||
+          (ch.attackState==='一技能超大玉' && ch.animTime>=1.65));
+      if (ch.attackState!=='无' && !recovery && (!prev || prev>=count || !ch.cancel.attack)) return false;
       if (ch.charId==='lee' && prev===4 && !ch.kitState.action?.confirmed) return false;
       const gated=prev===4 && ['pain','kurama'].includes(ch.charId);
       const target=gated && w.findNearestEnemy(ch);
       if(gated && (!ch.kitState.action?.confirmed || !valid(target) || target.hitState!=='抓取' || target.followGrabOwner!==ch))return false;
-      const n=ch.charId==='minato' && prev===1 && ch.animTime>.47?5:prev+1, boosted=ch.kitState.boost>0 && n<=4;
+      const n=recovery || (ch.charId==='minato' && prev===1 && ch.animTime>.47)?5:prev+1, boosted=ch.kitState.boost>0 && n<=4;
       let anim='普攻'+n+'段'+(boosted?'（须佐）':'');
       if(ch.charId==='jiraiya')anim+=ch.kitState.normal?(n===6?'火':'普'):(n===6?'刺':'');
       if(gated && ch.charId==='kurama') {
@@ -13094,6 +13152,7 @@ const expansionKits = (() => {
       const state=ch.kitState;
       if(!ch.isFrozen)for(const k of ['boost','markTime','follow','lock','fire'])state[k]=Math.max(0,state[k]-dt);
       if(ch.hitState!=='无')state.follow=0;
+      if(state.reserve && ch.isSpeedOverride && ch.attackState!=='一技能丸跑')ch.stopSpeedOverride();
       if(ch.attackState==='无' && state.action && ch.isJumping && ch.hitState==='无')ch.land();
       if(w.roundIntro?.phase==='countdown' && ch.attackState==='无') {
         ch.enterAttackStage('出场','出场',0,false,w);
