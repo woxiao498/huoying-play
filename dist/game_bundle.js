@@ -9703,6 +9703,7 @@ class GameRenderer {
     ctx.save();
     ctx.translate(pos.sx, pos.sy);
     ctx.scale(hit.facing < 0 ? -1 : 1, 1);
+    if (clip.blend === 'screen') ctx.globalCompositeOperation = 'screen';
     if (slash) ctx.rotate(0.42 * Math.sin(hit.rotation));
     else if (!element) ctx.rotate(hit.rotation);
     ctx.globalAlpha = overlap * Math.min(1, (1 - phase) * 3) * (reduced ? 0.68 : 1);
