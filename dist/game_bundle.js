@@ -9242,6 +9242,11 @@ class GameRenderer {
   _drawCharacter(ch, cam, ppuScreen, time, dt = 0, rng = null) {
     const ctx = this.ctx;
     const baseScreen = this.worldToScreen(ch.baseX, ch.baseY, cam);
+    const partner=ch.kitState?.partner;
+    if(partner && !ch.isDead){
+      drawUnityScene(ctx,this.assets,this.assets.unityVfxScenes['jiraiya:'+partner.name],
+        partner.time,partner.x,partner.y,partner.dir,cam,this._w2sBound,ppuScreen);
+    }
     const bodyScreen = this.worldToScreen(ch.baseX, ch.bodyY, cam);
 
     // Resolve authentic Unity built-in child VFX scene for this character animation (exact PPU, offset, scale!)
@@ -10612,7 +10617,7 @@ const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
-const DUEL_RULES = 'combat08-actions1';
+const DUEL_RULES = 'combat09-actions1';
 class OnlineDuel {
   constructor(game) {
     this.game = game;
@@ -12813,6 +12818,7 @@ const expansionKits = (() => {
       timeline.events.some(e => e.fn === '普攻下一段可接');
     const fourth = ch.charId === 'lee' && move.anim === '普攻4段' ? [] : null;
     ch.kitState.action = {move, type, contacts:[], index:0, strikes:timeline?.strikes, dashIndex:0, sourceWindow, fourth};
+    if(ch.charId==='jiraiya')partnerAction(ch,move.anim);
     if (sound) w.playSfx(sound);
   }
   const clip = anim => skill(anim,0,[],0,0);
@@ -12900,6 +12906,68 @@ const expansionKits = (() => {
     } else return false;
     return true;
   }
+  // Partner clips run on simulation time. A new cue replaces any pending beats.
+  function cuePartner(ch,name,recall=false) {
+    const s=ch.kitState, old=s.partner;
+    const x=clamp(ch.baseX-1.7*ch.facing,WORLD.MAP_X_MIN,WORLD.MAP_X_MAX);
+    const stay=old && !recall;
+    s.partner={name:'蛤蟆'+name,x:stay?old.x:x,y:stay?old.y:ch.baseY,
+      dir:ch.facing,time:0,index:0};
+  }
+  function snapPartner(ch) {
+    const p=ch.kitState.partner;
+    p.x=ch.baseX;p.y=ch.baseY;
+  }
+  function partnerAction(ch,name) {
+    if(!ch.kitState.normal)return;
+    const cue={'普攻1段普':'1a','普攻2段普':'2a','普攻4段普':'4a',
+      '一技能丸跑':'喷水','二技能针普':'吐舌'}[name];
+    if(cue)cuePartner(ch,cue);
+    if (name==='普攻3段普'||name==='普攻5段普'){
+      cuePartner(ch,'出场',name==='普攻5段普'||ch.inputDir.y<0);
+      if(name==='普攻3段普' && ch.inputDir.y<0)snapPartner(ch);
+      ch.kitState.partner.song=true;
+    }
+  }
+  function partnerBeat(ch,w,p,ev) {
+    const water=p.name==='蛤蟆喷水', tongue=p.name==='蛤蟆吐舌';
+    const offsets={'蛤蟆1a':[1],'蛤蟆2a':[1,2,3],'蛤蟆4a':[1,2],'蛤蟆喷水':[1],'蛤蟆吐舌':[2]};
+    if(!(p.song && ev.int===1) && !offsets[p.name]?.includes(ev.int))return;
+    // Front extents from the staff sprites, in world units at their event frames.
+    const reach=tongue?11:water?11:p.song?8:p.name==='蛤蟆1a'?5.1:
+      p.name==='蛤蟆2a'?[0,3.5,2.6,4.4][ev.int]:4.1;
+    const box={owner:ch,label:p.name,x:p.x+(p.song?0:reach*.5*p.dir),y:p.y,
+      w:reach,h:2,airRange:[0,5],duration:.065,power:1,kbDir:p.dir,
+      orbType:water?'一技能':tongue?'二技能':'普攻',dmg:water?42:tongue?65:36,
+      hitVfxType:'打击',hitVfxParam:1,hitstop:.025,selfHitstop:0};
+    if(tongue) {
+      w.spawnGrabBox({...box,grabTag:'蛤蟆吐舌抓取',grabEff:'固定抓取',grabAnim:'抓取受击1',
+        grabTime:.65,grabHeight:1,grabOffsetX:-1.2*p.dir,canGrabGround:false});
+      return;
+    }
+    const up={eff:'击飞',param:water?8:5,anim:'空中受击1'};
+    w.spawnAttackBox({...box,vsStand:water?up:{eff:'僵直',param:.27,anim:'地面受击1'},
+      vsAir:up,vsGround:{eff:'暂无'}});
+  }
+  function updatePartner(ch,w,dt) {
+    const s=ch.kitState;
+    if(s.normal && !s.partner)cuePartner(ch,'待机');
+    const p=s.partner;
+    if(!p || ch.isFrozen || w.battleTimeStop || !w.isFighting)return;
+    if(ch.hitState!=='无' && p.name!=='蛤蟆退场' && p.name!=='蛤蟆待机'){
+      cuePartner(ch,'待机');
+      return;
+    }
+    const clip=w.timelines.jiraiyaPartner?.[p.name];
+    if(!clip)return;
+    p.time+=dt;
+    while(p.index<clip.events.length && clip.events[p.index].t<=p.time+1e-6)
+      partnerBeat(ch,w,p,clip.events[p.index++]);
+    if(p.time>=clip.duration){
+      if(s.normal)cuePartner(ch,'待机');
+      else s.partner=null;
+    }
+  }
   // The two forms share items and ultimate points, but not skill cooldowns.
   function changeJiraiya(ch) {
     const s=ch.kitState;
@@ -12911,11 +12979,20 @@ const expansionKits = (() => {
       ch[key+'Hit']=other.hit;
     }
     s.normal=!s.normal;
+    cuePartner(ch,s.normal?'出场':'退场',s.normal);
   }
   function jiraiyaBranch(ch,w,a,next) {
     const s=ch.kitState, name=a.move.anim, t=ch.animTime;
     const input=ch.command;
     if(name==='普攻5段'||name==='普攻5段普'){
+      if(!a.arrived && t>=.38){
+        const target=w.findNearestEnemy(ch);
+        if(s.markTime>0 && valid(target) && target.slot===s.markSlot && target.lifeEpoch===s.markEpoch){
+          faceAt(ch,target);
+        }
+        if(s.partner?.song)snapPartner(ch);
+        a.arrived=true;
+      }
       // Check uninterrupted A from entry through the fourth animation event.
       if(!input?.held.attack)a.tap=true;
       if(!a.tap && !a.changed && t>=.45){
@@ -13120,6 +13197,7 @@ const expansionKits = (() => {
         if(!cd.left)cd.hit=false;
       }
     },
+    onOwnerDeath(ch) { if(ch.charId==='jiraiya')ch.kitState.partner=null; },
     useSubSkill1:sub,
     useSkill1(ch,w,ctx) { return cast(ch,w,1,ctx); },
     useSkill2(ch,w,ctx) { return cast(ch,w,2,ctx); },
@@ -13150,6 +13228,7 @@ const expansionKits = (() => {
     },
     update(ch,dt,w) {
       const state=ch.kitState;
+      if(ch.charId==='jiraiya')updatePartner(ch,w,dt);
       if(!ch.isFrozen)for(const k of ['boost','markTime','follow','lock','fire'])state[k]=Math.max(0,state[k]-dt);
       if(ch.hitState!=='无')state.follow=0;
       if(state.reserve && ch.isSpeedOverride && ch.attackState!=='一技能丸跑')ch.stopSpeedOverride();
@@ -13964,13 +14043,15 @@ async function boot() {
 
   try {
     if (statusEl) statusEl.textContent = '正在加载 woxiao火影 核心资源...';
-    const [defaultSettings, rosterData, animTimelines, extraStrikes] = await Promise.all([
+    const [defaultSettings, rosterData, animTimelines, extraStrikes, jiraiyaPartner] = await Promise.all([
       loadJson('data/settings.json'),
       loadJson('data/roster.json'),
       loadJson('data/anim_timelines.json'),
       loadJson('data/extra_strikes.json'),
+      loadJson('data/jiraiya_partner.json'),
     ]);
 
+    animTimelines.jiraiyaPartner = jiraiyaPartner;
     for (const [id, actions] of Object.entries(extraStrikes)) {
       for (const [name, strikes] of Object.entries(actions)) {
         animTimelines.characters[id][name].strikes = strikes;
