@@ -13043,7 +13043,7 @@ class GameController {
 
   battlePlan(mode = this.mode) {
     const opponent = this.prepareOpponent(mode);
-    if (this.online.connected || this.assets.isFileProtocol) return null;
+    if (this.online.connected || this.online.lan || this.assets.isFileProtocol) return null;
     const count = mode === 'ranked' || mode.startsWith('3v3') ? 3 : 1;
     const ids = [...new Set([this.selection.p1Squad, opponent?.squad || this.selection.p2Squad]
       .flatMap(team => team.slice(0, count)))].sort();
