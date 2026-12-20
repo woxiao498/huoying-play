@@ -863,6 +863,7 @@ class EffectEntity {
 
     this.timeline = opts.timeline || null; // { duration, events: [{t, fn, int, str}] }
     this.duration = opts.duration ?? (this.timeline ? this.timeline.duration : 1.0);
+    this.playId = 0;
     this.animTime = 0;
     this.firedEventIdx = 0;
 
@@ -911,7 +912,18 @@ class EffectEntity {
     this.y = clamp(this.y, WORLD.MAP_Y_MIN, WORLD.MAP_Y_MAX);
   }
 
+  seekEvent(fn, code) {
+    const events = this.timeline?.events || [];
+    const i = events.findIndex(e => e.fn === fn && e.int === code);
+    if (i < 0) return false;
+    ++this.playId;
+    this.animTime = events[i].t;
+    this.firedEventIdx = i;
+    return true;
+  }
+
   switchStage(newAnimName, startFrame = 0, newTimeline = null, newSpriteKey = null, newUnitySceneKey = null) {
+    ++this.playId;
     this.animName = newAnimName;
     if (newTimeline) {
       this.timeline = newTimeline;
@@ -954,12 +966,14 @@ class EffectEntity {
     }
 
     // 3. Custom update (e.g., Taka Sasuke homing lightning ball, Eight Flames homing)
+    const instance = this.playId;
     if (this.onUpdate) this.onUpdate(this, dt, world);
+    if (!this.alive || this.playId !== instance) return;
 
     // 4. Advance clip & fire B动画事件
     this.animTime += dt;
     if (this.timeline?.events) {
-      const startAnim = this.animName;
+
       while (this.firedEventIdx < this.timeline.events.length) {
         const ev = this.timeline.events[this.firedEventIdx];
         if (ev.t <= this.animTime + 1e-5) {
@@ -970,7 +984,7 @@ class EffectEntity {
           }
           if (ev.fn === 'B动画事件' && this.onEvent) {
             this.onEvent(this, this.animName, ev.int || 0, world);
-            if (!this.alive || this.animName !== startAnim) return;
+            if (!this.alive || this.playId !== instance) return;
           }
         } else {
           break;
@@ -1723,6 +1737,7 @@ class CharacterEntity {
     this.hitState = '无'; // '无' | '僵直' | '浮空' | '躺地' | '抓取' | '死亡'
     this.attackState = '无'; // '无' | '普攻1段' | ... | '替身' | '起身' | '秘卷' | '通灵'
     this.currentAnim = '待机'; // Unity state name (Chinese)
+    this.playId = this.animCycle = 0;
     this.animTime = 0.0;
     this.animSpeed = 1.0;
     this.animFrozen = false; // 是否动画停止
@@ -1827,7 +1842,7 @@ class CharacterEntity {
 
     // Character-specific runtime state bag (populated by kit.init)
     this.kitState = {};
-    this.stats = { damageDealt: 0, hitsLanded: 0, maxCombo: 0, subsUsed: 0, ultsUsed: 0 };
+    this.stats = { actualDamage: 0, damagingHits: 0, damageDealt: 0, hitsLanded: 0, maxCombo: 0, subsUsed: 0, ultsUsed: 0 };
 
     if (this.kit && typeof this.kit.init === 'function') {
       this.kit.init(this);
@@ -2348,24 +2363,30 @@ class CharacterEntity {
     const dur = tl ? Math.max(0.05, tl.duration) : 0.6;
     const spd = (tl?.speed || 1.0) * this.animSpeed;
 
-    const prevTime = this.animTime;
-    this.animTime += dt * spd;
-
-    // Fire exact Unity AnimationClip m_Events in chronological order
-    if (tl && tl.events && tl.events.length > 0) {
-      const startAnim = this.currentAnim;
-      while (this.firedEventIdx < tl.events.length) {
+    const instance = this.playId;
+    let remaining = dt * spd;
+    // Advance to the boundary before wrapping. A callback can restart this very clip.
+    do {
+      const end = this.animTime + remaining;
+      this.animTime = Math.min(dur, end);
+      // The normalized recovery rule invokes endAttack at 99%. Dispatch its
+      // equivalent terminal marker there, never advance a hit or a loop early.
+      const events=tl?.events;
+      if (!tl?.loop && this.attackState!=='无' && this.hitState==='无' &&
+          end>=dur*.99 && events?.length===this.firedEventIdx+1 &&
+          events[this.firedEventIdx].fn==='攻击结束') this.animTime=dur;
+      while (this.firedEventIdx < (tl?.events?.length || 0)) {
         const ev = tl.events[this.firedEventIdx];
-        if (ev.t <= this.animTime + 1e-5) {
-          this.firedEventIdx += 1;
-          this._dispatchAnimEvent(ev, world);
-          // If the event switched animation state, stop firing old clip events!
-          if (this.currentAnim !== startAnim) return;
-        } else {
-          break;
-        }
+        if (ev.t > this.animTime + 1e-5) break;
+        ++this.firedEventIdx;
+        this._dispatchAnimEvent(ev, world);
+        if (instance !== this.playId || this.animFrozen) return;
       }
-    }
+      if (!tl?.loop || end < dur) break;
+      remaining = end - dur;
+      this.animTime = this.firedEventIdx = 0;
+      ++this.animCycle;
+    } while (remaining > 0);
 
     // Ranked 3900+ Boss Perk: Ultimate has ZERO hard recovery — freely cancelable into skills/attacks!
     if (
@@ -2382,12 +2403,9 @@ class CharacterEntity {
       this.cancel.move = true;
     }
 
-    // End-of-clip transitions (matching 动画帧检测 normalizedTime >= 0.99)
-    if (this.animTime >= dur * 0.99) {
-      if (tl?.loop) {
-        this.animTime = this.animTime % dur;
-        this.firedEventIdx = 0;
-      } else {
+    // Preserve normalized recovery for completed non-loop clips, never skip a pending tail.
+    if (!tl?.loop && (this.animTime >= dur ||
+        (this.animTime >= dur * 0.99 && this.firedEventIdx >= (tl?.events?.length || 0)))) {
         if (this.currentAnim.includes('起身')) {
           this.playAnim('待机', 0);
           this.attackState = '无';
@@ -2403,7 +2421,6 @@ class CharacterEntity {
           // Safety completion if clip ended after last event
           this.endAttack();
         }
-      }
     }
   }
 
@@ -2504,6 +2521,8 @@ class CharacterEntity {
 
   // ==================== ANIMATION & STATE TRANSITIONS ====================
   playAnim(animName, startFrame = 0) {
+    ++this.playId;
+    this.animCycle = 0;
     this.currentAnim = animName;
     const tl = this.timelines[animName];
     let t0 = 0;
@@ -2880,6 +2899,8 @@ class CharacterEntity {
     this.lastHitByUlt = Boolean(isUltDamage || (attacker && attacker.attackState.includes('奥义')));
     if (attacker) {
       this.lastAttacker = attacker;
+      attacker.stats.actualDamage = (attacker.stats.actualDamage || 0) + lost;
+      if (lost > 0) attacker.stats.damagingHits = (attacker.stats.damagingHits || 0) + 1;
       attacker.stats.damageDealt += dmg;
       attacker.stats.hitsLanded += 1;
     }
@@ -8037,20 +8058,21 @@ const TakaSasukeKit = {
       duration: 1.188,
       events: [{ t: 0.0625, fn: 'B动画事件', int: 1 }, { t: 0.125, fn: 'B动画事件', int: 2 }, { t: 0.4375, fn: 'B动画事件', int: 3 }, { t: 0.5625, fn: 'B动画事件', int: 4 }],
     };
-    world.spawnEffect({
+    const {ballTargetX:targetX,ballTargetY:targetY}=ch.kitState;
+    return world.spawnEffect({
       owner: ch, x: ch.baseX, y: ch.baseY, facing: dir, animName: '二技能三段雷球',
       atlasId: 'extra', unitySceneKey: 'ts_ball:二技能三段雷球', spriteAnimKey: 'ts_lightning_ball', timeline: tl,
-      state: { exploded: false, trackTimer: 0, destroyTimer: 0 },
+      state: { targetX, targetY, detonated:false, exploded: false, trackTimer: 0, destroyTimer: 0 },
       onUpdate(fx, dt) {
-        const ks = ch.kitState;
+
         if (fx.state.trackTimer > 0) {
-          const dx = ks.ballTargetX - fx.x;
-          const dy = ks.ballTargetY - fx.y;
+          const dx = fx.state.targetX - fx.x;
+          const dy = fx.state.targetY - fx.y;
           const dist = Math.hypot(dx, dy);
           const step = 40.0 * dt;
           if (dist <= step || dist < 0.05) {
-            fx.x = ks.ballTargetX;
-            fx.y = ks.ballTargetY;
+            fx.x = fx.state.targetX;
+            fx.y = fx.state.targetY;
           } else {
             fx.x += (dx / dist) * step;
             fx.y += (dy / dist) * step;
@@ -8060,16 +8082,18 @@ const TakaSasukeKit = {
           fx.state.destroyTimer = Math.max(0, fx.state.destroyTimer - dt);
         }
       },
-      onHitCallback(cb) {
-        if (cb === '雷球检测' && !this.state.exploded) {
+      onHitCallback(cb, owner, victim, w) {
+        if (cb === '雷球检测' && this.alive && !this.state.exploded) {
           this.state.exploded = true;
           this.state.trackTimer = 0;
           this.state.destroyTimer = 0;
-          this.switchStage('二技能三段雷球', 15); // jump directly to explosion
+          this.state.trigger='contact';
+          for(const h of w.hitboxes)if(h.ownerVfx===this && h.hitCallback===cb)h.alive=false;
+          this.seekEvent('B动画事件',4);
         }
       },
       onEvent(fx, _a, f, w) {
-        const ks = ch.kitState;
+
         if (f === 1) {
           fx.state.exploded = false;
         } else if (f === 2) {
@@ -8084,7 +8108,7 @@ const TakaSasukeKit = {
             kbEff: '急停', hitstop: 0.15, hitCallback: '雷球检测',
           });
         } else if (f === 3) {
-          const dist = Math.hypot(fx.x - ks.ballTargetX, fx.y - ks.ballTargetY);
+          const dist = Math.hypot(fx.x - fx.state.targetX, fx.y - fx.state.targetY);
           if (dist > 0.15 && !fx.state.exploded && fx.state.destroyTimer > 0.1) {
             fx.switchStage('二技能三段雷球', 5);
             fx.state.trackTimer = 2.0;
@@ -8094,6 +8118,10 @@ const TakaSasukeKit = {
             fx.state.destroyTimer = 0;
           }
         } else if (f === 4) {
+          if(fx.state.detonated)return;
+          fx.state.detonated=true;
+          fx.state.trigger ||= 'arrival';
+          for(const h of w.hitboxes)if(h.ownerVfx===fx && h.hitCallback==='雷球检测')h.alive=false;
           w.triggerScreenShake('上下', 2);
           playTsSfx(w, 's2_elec', 'sfx');
           w.spawnPureVfx('ts_blade_elec', fx.x, fx.y, dir, {
@@ -8825,6 +8853,7 @@ class InputManager {
   }
 
   pollPlayer(player) {
+    if(player==='p2')this.consumeRemote?.();
     const now = performance.now();
     const justPressed = {};
     for (const act of this.queuedPresses[player]) justPressed[act] = true;
@@ -10049,7 +10078,7 @@ class GameRenderer {
       ctx.fillStyle='#ffe199';ctx.font='16px monospace';
       ctx.fillText('#'+world.stepIndex+' '+c.currentAnim+' 事件 '+c.firedEventIdx+' 纵深 '+c.baseY.toFixed(2)+' 高度 '+c.airHeight.toFixed(2),26,146);
       const why={'depth-or-range':'距离或纵深','height':'高度','invulnerable':'无敌',dead:'死亡',stopped:'停战'};
-      ctx.fillText(e?e.label+' '+(why[e.reason]||e.kind)+' '+e.hpDelta+'  高度 '+e.area.slice(4).join('–')+' 纵深 '+e.area[1].toFixed(1)+' ±'+(e.area[3]/2).toFixed(1):'等待接触 · 绿受击 / 红攻击 / 紫抓取',26,169);
+      ctx.fillText(e?e.owner+' '+e.box+' '+e.label+' '+(why[e.reason]||e.kind)+' '+e.hpDelta+'  高度 '+e.area.slice(4).join('–')+' 纵深 '+e.area[1].toFixed(1)+' ±'+(e.area[3]/2).toFixed(1):'等待接触 · 绿受击 / 红攻击 / 紫抓取',26,169);
     }
     // Active attack / grab hitboxes
     for (const hb of world.hitboxes) {
@@ -10694,12 +10723,12 @@ function battleDigest(game) {
   // Only stable values, never serialize owners, callbacks or the effect graph.
   const skillHash=p=>{
     const s=p.kitState||{}, a=s.action, clone=s.clone;
-    const raw=JSON.stringify([p.lifeEpoch,p.meterUnits,p.energy,a?.victim,a?.riding,a?.combo,a?.goldGround,s.chain?.stage,s.chain?.queued,s.chain?.hit,s.chain?.fx.x,s.chain?.fx.y,s.chain?.fx.animTime,a?.gripped,s.susanoArmor,s.fireX,s.fireY,s.fireWidth,clone?.y,p.firedEventIdx,p.followGrabOwner?.slot,p.grabTimer,
+    const raw=JSON.stringify([p.playId,p.animCycle,p.stats?.actualDamage,p.stats?.damagingHits,p.stats?.hitsLanded,p.lifeEpoch,p.meterUnits,p.energy,a?.victim,a?.riding,a?.combo,a?.goldGround,s.chain?.stage,s.chain?.queued,s.chain?.hit,s.chain?.fx.x,s.chain?.fx.y,s.chain?.fx.animTime,a?.gripped,s.susanoArmor,s.fireX,s.fireY,s.fireWidth,clone?.y,p.firedEventIdx,p.followGrabOwner?.slot,p.grabTimer,
       p.s1Stage2Timer,p.s2Stage2Timer,p.stats?.subsUsed,p.isInvuln,p.isSuperArmor,p.cancel,
       s.foxSlot,s.foxSubs,s.foxEpoch,s.markTimer,s.markedEnemy?.slot,s.ballTargetX,s.ballTargetY,
       s.currentClone?.animTime,s.comboClone?.state?.canSwap,s.comboClone?.animTime,
       s.lee,s.normal,s.markTime,s.mark,s.boost,s.charge,s.fire,s.follow,s.reserve,s.partner,
-      s.spaceEligible,s.kamuiGrabTimer,s.inKamuiSpace,clone?.alive,clone?.animTime,clone?.x,
+      s.spaceEligible,s.kamuiGrabTimer,s.inKamuiSpace,clone?.alive,clone?.facing,clone?.animTime,clone?.x,
       a?.index,a?.locked,a?.confirmed,a?.move?.anim]);
     let h=2166136261;
     for(let i=0;i<raw.length;i++)h=Math.imul(h^raw.charCodeAt(i),16777619);
@@ -10708,8 +10737,20 @@ function battleDigest(game) {
   const fighter = p => [p.charId,p.hp,quant(p.baseX),quant(p.baseY),quant(p.airHeight),
     p.facing,p.ultPoints,p.attackState,p.hitState,quant(p.animTime),p.summonUsedCount,
     ...Object.values(p.cd).map(quant),skillHash(p)];
+  let hash=2166136261;
+  const add=n=>{hash=Math.imul(hash^(n|0),16777619)};
+  const tag=t=>{for(let i=0;i<(t?.length||0);i++)add(t.charCodeAt(i))};
+  for(const f of w.effects){
+    tag(f.owner?.slot);tag(f.animName);add(f.facing);add(f.playId);add(f.firedEventIdx);
+    add(quant(f.x));add(quant(f.y));add(quant(f.animTime));add(quant(f.state?.targetX));add(quant(f.state?.targetY));add(f.state?.detonated);
+  }
+  for(const h of w.hitboxes){
+    tag(h.owner?.slot);tag(h.kind);tag(h.label);add(quant(h.elapsed));add(quant(h.duration));
+    add(quant(h.x));add(quant(h.y));add(h.dmg);add(h.alive);
+    for(const target of h.hitTargets||[])tag(target.slot);
+  }
   return JSON.stringify([m.round,m.p1Idx,m.p2Idx,m.matchOver,m.pendingWinnerSlot,
-    quant(w.roundTimer),w.isFighting,w.rng.state(),w.hitboxes.length,w.effects.length,
+    quant(w.roundTimer),w.isFighting,w.rng.state(),w.hitboxes.length,w.effects.length,hash>>>0,
     fighter(game.p1),fighter(game.p2),quant(m.roundEndingTimer||0),
     w.ultFinisher ? [quant(w.ultFinisher.elapsed),quant(w.ultFinisher.duration),!!w.ultFinisher.done] : null]);
 }
@@ -10746,7 +10787,7 @@ const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
-const DUEL_RULES = 'combat12-actions1';
+const DUEL_RULES = 'combat13-actions1';
 class OnlineDuel {
   constructor(game) {
     this.game = game;
@@ -10775,6 +10816,9 @@ class OnlineDuel {
     this.stepQueue=[];
     this.futureSteps=new Map();
     this.futureKeys=new Map();
+    this.keyQueue=[];
+    this.usedSeq=this.keyTick=0;
+    game.input.consumeRemote=()=>this._consumeKeys();
     this.reliableSeq=0;
     this.gapSince=null;
     this.fullHistory=[];
@@ -10784,7 +10828,10 @@ class OnlineDuel {
     this.lastKeyResend=-Infinity;
     this.kaTick=0;
     this._flushScheduled=false;
-    game.input.onReset = () => { this.events.length=0; };
+    game.input.onReset = () => {
+      this.events.length=0;
+      if(!this.recovering){this.keyQueue.length=0;this.lastEdge=null;this.usedSeq=this.ack;}
+    };
     game.input.onLocalPress = action => {
       if (!this.guest || !this.connected || this.recovering || game.screen!=='battle') return;
       const index=NET_KEYS.indexOf(action);
@@ -10995,6 +11042,8 @@ class OnlineDuel {
     this.keyHistory=[];
     this.stepQueue=[];
     this.futureKeys.clear();
+    this.keyQueue.length=0;this.lastEdge=null;
+    this.usedSeq=this.keyTick=0;
     this.gapSince=null;
     this.futureSteps.clear();
     this.enqueuedFrame=this.highestSeen=0;
@@ -11351,6 +11400,8 @@ class OnlineDuel {
     this.keyHistory = [];
     this.reliableSeq=0;
     this.futureKeys.clear();
+    this.keyQueue.length=0;this.lastEdge=null;
+    this.usedSeq=this.keyTick=0;
     this.gapSince=null;
     this.stepQueue = [];
     this.futureSteps.clear();
@@ -11597,15 +11648,15 @@ class OnlineDuel {
     if (op==='restart' && this.guest && a===this.matchGen && b===this.frame &&
         g.match.matchOver && this.wantsAgain && this.otherAgain) return this.start();
     if (op==='keys' && !this.guest && Number.isSafeInteger(a) && a>this.ack) {
-      this._acceptKeys(a,b,c);
+      this._acceptKeys(a,b,c,d);
       return;
     }
     if (op==='kb' && !this.guest && fromP2p && a===this.matchGen && Array.isArray(b) && b.length<=12) {
       for (const item of b) {
-        if (!Array.isArray(item) || item.length!==3) continue;
+        if (!Array.isArray(item) || (item.length!==3&&item.length!==4)) continue;
         const [seq, held, ev] = item;
         if (Number.isSafeInteger(seq) && seq>this.ack) {
-          this._acceptKeys(seq,held,ev);
+          this._acceptKeys(seq,held,ev,item[3]);
         }
       }
       return;
@@ -11631,14 +11682,44 @@ class OnlineDuel {
     const g = this.game;
     return JSON.stringify([g.match.round,g.p1.hp,g.p2.hp,Math.round(g.p1.baseX*100),Math.round(g.p2.baseX*100)]);
   }
-  _acceptKeys(seq,held,events) {
+  _consumeKeys() {
+    const next=this.keyQueue[0];
+    if(next && next.due<=this.keyTick){
+      this.keyQueue.shift();
+      applyRemoteKeys(this.game.input,next.held,next.events);
+      this.usedSeq=next.seq;
+      this.lastEdge=next;
+      this.lastKeys=performance.now();
+    }
+    this.keyTick++;
+  }
+  _acceptKeys(seq,held,events,stamp=null) {
     if (this.game.match.matchOver || this.recovering) return;
+    if(seq<=this.ack)return;
+    if(stamp!==null&&(!Number.isSafeInteger(stamp)||stamp<0))throw Error('invalid input tick');
     validateRemoteKeys(held,events);
     if (seq-this.ack>128) return this.fail('按键缺失过多，请重新建房。');
-    if (!this.futureKeys.has(seq)) this.futureKeys.set(seq,[held,events]);
+    if (!this.futureKeys.has(seq)) this.futureKeys.set(seq,[held,events,stamp]);
     while (this.futureKeys.has(this.ack+1)) {
       const next=this.ack+1;
-      applyRemoteKeys(this.game.input,...this.futureKeys.get(next));
+      const [mask,presses,at]=this.futureKeys.get(next);
+      const tail=this.keyQueue.at(-1);
+      // Ack contiguous delivery. Polling owns edge consumption, including after a gap.
+      if(tail && tail.held===mask && !presses.length){
+        tail.seq=next; // keepalive
+      }else{
+        // A burst can drain just before the next press of the same chain.
+        // Keep the sender cadence through that window, then drop the offset on idle.
+        const prev=tail || this.lastEdge;
+        const gap=prev&&at!=null&&prev.at!=null?Math.max(1,at-prev.at):1;
+        const due=prev&&(tail||gap<=120)
+          ?Math.max(this.keyTick,prev.due+1,Math.min(this.keyTick+90,prev.due+gap))
+          :this.keyTick;
+        if(this.keyQueue.length>=32)return this.fail('按键积压过多，请重新建房。');
+        this.keyQueue.push({seq:next,held:mask,events:presses,at,due});
+        // Expose the leading held snapshot to the HUD, never the tail of a burst.
+        if(!tail&&due===this.keyTick)applyRemoteKeys(this.game.input,mask,[]);
+      }
       this.futureKeys.delete(next);
       this.ack=next;
       this.lastKeys=performance.now();
@@ -11660,7 +11741,8 @@ class OnlineDuel {
       const ev = this.events.splice(0);
       const seq = ++this.seq;
       this.previous=held;
-      this.keyHistory.push([seq, held, ev]);
+      const stamp=Math.round(now*60/1000);
+      this.keyHistory.push([seq, held, ev, stamp]);
       if (this.keyHistory.length>128) return this.fail('按键确认超时，请重新建房。');
       // Send each edge reliably as it leaves the redundant UDP window.
       const oldest=this.keyHistory[this.keyHistory.length-7];
@@ -11673,7 +11755,7 @@ class OnlineDuel {
         try { this.dc.send(JSON.stringify(['kb', this.matchGen, this.keyHistory.slice(-6)])); }
         catch { this._replayKeys(); }
       } else {
-        this.conn.send(['keys', seq, held, ev]);
+        this.conn.send(['keys', seq, held, ev, stamp]);
         this.reliableSeq=seq;
       }
     } else if (useUdp && this.keyHistory.length && now-this.lastKeyResend>30) {
@@ -11862,6 +11944,7 @@ class UIManager {
     const open=()=>{
       resume=game.screen==='battle' && game.mode==='training' && !game.paused;
       if(resume)game.paused=true;
+      game._accum=0;
       this.input.clearAll();this.resetJoystick();
       const id=resume?game.p1.charId:game.selection[game.online.guest?'p2Squad':'p1Squad'][0];
       idx=Math.max(0,chars.findIndex(c=>c.id===id));draw();book.classList.remove('hidden');
@@ -11871,7 +11954,7 @@ class UIManager {
     $('movePrev').onclick=()=>{idx=(idx+chars.length-1)%chars.length;draw()};
     $('moveClose').onclick=()=>{
       if(resume && game.mode==='training')game.paused=false;
-      resume=false;this.input.clearAll();book.classList.add('hidden');
+      game._accum=0;resume=false;this.input.clearAll();book.classList.add('hidden');
     };
     window.addEventListener('keydown',e=>{
       if(book.classList.contains('hidden'))return;
@@ -11881,6 +11964,9 @@ class UIManager {
 
   showScreen(screen, game) {
     $('moveBook').classList.add('hidden');
+    this.loadTicket=null;
+    $('labPanel').hidden=true;
+    $('labOpen').setAttribute('aria-expanded','false');
     this.trainingPending = false;
     this.replaceSlot = {};
     $('titleScreen').classList.toggle('hidden', screen !== 'title');
@@ -12013,6 +12099,31 @@ class UIManager {
 
     // 演练模式控制栏
     $('btnTrainSavePos')?.addEventListener('click', () => this.game.trainingSavePositions());
+    const lab=()=>this.game.mode==='training'&&this.game.screen==='battle'&&!this.game.online.connected;
+    $('labOpen').onclick=()=>{
+      if(!lab())return;
+      const panel=$('labPanel');
+      if(!panel.hidden&&this.game.reviewPaused)this.game.freezeReview(false);
+      panel.hidden=!panel.hidden;
+      $('labOpen').setAttribute('aria-expanded',String(!panel.hidden));
+      this.game.drawReview();
+    };
+    $('labPause').onclick=()=>{if(lab())this.game.freezeReview(!this.game.reviewPaused)};
+    $('labStep').onclick=()=>{
+      const g=this.game;
+      if(!lab()||!g.reviewPaused||g.paused||!$('moveBook').classList.contains('hidden'))return;
+      g._fixedStep(WORLD.FIXED_DT);
+      g._accum=0;g.drawReview();
+    };
+    $('labBoxes').onclick=()=>{
+      if(!lab())return;
+      const s=this.game.settings.gameplay;
+      s.showHitboxes=!s.showHitboxes;
+      this.game.drawReview();
+    };
+    const away=()=>{if(lab()){this.game._accum=0;this.input.clearAll();this.resetJoystick?.()}};
+    window.addEventListener('blur',away);
+    document.addEventListener('visibilitychange',away);
     $('btnTrainHeal')?.addEventListener('click', () => this.game.trainingHealAndResetCd());
     $('btnTrainResetPos')?.addEventListener('click', () => this.game.trainingResetPositions());
     $('btnTrainInfFire')?.addEventListener('click', () => this.game.trainingToggleInfiniteFire());
@@ -12708,8 +12819,10 @@ class UIManager {
     const s1 = game.match.p1TotalStats;
     const s2 = game.match.p2TotalStats;
     $('resultStatsBody').innerHTML = `
-      <tr><td>总造成伤害</td><td>${s1.damageDealt}</td><td>${s2.damageDealt}</td></tr>
-      <tr><td>总命中次数</td><td>${s1.hitsLanded}</td><td>${s2.hitsLanded}</td></tr>
+      <tr><td>实扣伤害</td><td>${s1.actualDamage}</td><td>${s2.actualDamage}</td></tr>
+      <tr><td>有效扣血次数</td><td>${s1.damagingHits}</td><td>${s2.damagingHits}</td></tr>
+      <tr><td>理论伤害（含溢出）</td><td>${s1.damageDealt}</td><td>${s2.damageDealt}</td></tr>
+      <tr><td>总接触次数（含零伤）</td><td>${s1.hitsLanded}</td><td>${s2.hitsLanded}</td></tr>
       <tr><td>最高连击</td><td>${s1.maxCombo} HIT</td><td>${s2.maxCombo} HIT</td></tr>
       <tr><td>替身使用</td><td>${s1.subsUsed}</td><td>${s2.subsUsed}</td></tr>
       <tr><td>奥义释放</td><td>${s1.ultsUsed}</td><td>${s2.ultsUsed}</td></tr>
@@ -13957,8 +14070,8 @@ class GameController {
       p2SummonUsed: 0,
       rankedOpp: null,
       rankedResult: null,
-      p1TotalStats: { damageDealt: 0, hitsLanded: 0, maxCombo: 0, subsUsed: 0, ultsUsed: 0 },
-      p2TotalStats: { damageDealt: 0, hitsLanded: 0, maxCombo: 0, subsUsed: 0, ultsUsed: 0 },
+      p1TotalStats: { actualDamage: 0, damagingHits: 0, damageDealt: 0, hitsLanded: 0, maxCombo: 0, subsUsed: 0, ultsUsed: 0 },
+      p2TotalStats: { actualDamage: 0, damagingHits: 0, damageDealt: 0, hitsLanded: 0, maxCombo: 0, subsUsed: 0, ultsUsed: 0 },
       matchOver: false,
       roundEndingTimer: 0,
       pendingWinnerSlot: null,
@@ -14180,7 +14293,75 @@ class GameController {
     this._raf = requestAnimationFrame(tick);
   }
 
+  freezeReview(on) {
+    this.reviewPaused=on;
+    this._accum=0;
+    this.input.clearAll();
+    this.ui.resetJoystick?.();
+    this.drawReview();
+  }
+
+  drawReview() {
+    const panel=document.getElementById('labPanel');
+    if(!panel||panel.hidden||this.mode!=='training'||!this.world)return;
+    const row=this.review;
+    const data=row?
+      row.keys.join(' → ')+'　'+row.move+'\n首中 '+(row.first??'—')+' 步 · 有效 '+row.count+' 段 · 实扣 '+row.damage+'\n'+row.note:'等待出招';
+    const text=(this.reviewPaused?'第 '+this.world.stepIndex+' 步 · ':'')+data;
+    const output=document.getElementById('labReadout');
+    if(output.textContent!==text)output.textContent=text;
+    const pause=document.getElementById('labPause');
+    const state=String(!!this.reviewPaused);
+    if(pause.getAttribute('aria-pressed')!==state)pause.textContent=this.reviewPaused?'继续':'暂停';
+    if(pause.getAttribute('aria-pressed')!==state)pause.setAttribute('aria-pressed',state);
+    const step=document.getElementById('labStep'), boxes=document.getElementById('labBoxes');
+    if(step.disabled===!!this.reviewPaused)step.disabled=!this.reviewPaused;
+    const label=this.settings.gameplay.showHitboxes?'收框':'判定框';
+    if(boxes.textContent!==label)boxes.textContent=label;
+  }
+
+  reviewStep(input,before,wasBusy) {
+    const c=this.p1, t=this.world.stepIndex;
+    const names={attack:'普攻',skill1:'一技',skill2:'二技',subSkill:'子技',ultimate:'奥义',scroll:'秘卷',summon:'通灵',sub:'替身'};
+    const keys=Object.keys(names).filter(k=>input.justPressed[k]);
+    if(keys.length && (!this.review||!wasBusy&&t-this.review.last>24)){
+      this.review={keys:[],start:t,last:t,move:'未确认',first:null,count:0,damage:0,note:'未确认',subs:this.p2.stats.subsUsed};
+    }
+    const row=this.review;
+    if(!row)return;
+    if(keys.length){
+      row.keys.push(...keys.map(k=>names[k]));row.keys=row.keys.slice(-6);
+      row.last=t;
+      if(c.attackState===before.anim){
+        row.note=c.hitState!=='无'?'受击中断':keys.includes('ultimate')&&c.ultPoints<c.ultUnlockPoints?'奥义点不足':
+          wasBusy&&row.first==null&&c.kitState.action?.move.follow?'需要上一段打中':
+          wasBusy?'还在后摇或错过窗口':keys.some(k=>c.cd[({skill1:'s1',skill2:'s2',sub:'sub'})[k]]>0)?'冷却中或未按到窗口':'未确认';
+      }
+    }
+    if(c.attackState!=='无'&&c.attackState!==before.anim){
+      row.move=c.attackState;row.note='已出招';row.last=t;
+    }
+    if(c.stats.hitsLanded>before.contacts){
+      row.first??=t-row.start;
+      row.damage+=c.stats.actualDamage-before.hp;
+      row.count+=c.stats.damagingHits-before.hits;
+      row.note='已接触';row.last=t;
+    }
+    if(this.p2.stats.subsUsed>row.subs)row.note='对手已替身';
+    else if(c.hitState!=='无'&&wasBusy)row.note='受击中断';
+    else if(!keys.length && c.attackState!=='无'){
+      const s=c.kitState;
+      const next=s.lee?.link===3?'三技':s.lee?.link===1?'一技':
+        c.charId==='jiraiya'&&c.kit.canFollow(c,this.world,2)?'二技':
+        s.follow>0?'子技或二技':c.cancel.attack?'普攻':'';
+      if(next)row.note='可接 '+next;
+      else if(row.note.startsWith('可接'))row.note='接招窗口已过';
+    }else if(!keys.length&&wasBusy&&c.attackState==='无'&&row.note.startsWith('可接'))row.note='已收招';
+    if(!document.getElementById('labPanel').hidden)this.drawReview();
+  }
+
   releaseBattle() {
+    this.review=null;this.reviewPaused=false;
     this.renderer?.particleRunner?.clear?.();
     this.renderer?._activeEmitterKeys?.clear();
     this.world = this.p1 = this.p2 = null;
@@ -14216,6 +14397,7 @@ class GameController {
     // Don't carry reaction timers or decisions across rematches.
     this.aiP2 = new AIController(this.settings.gameplay.aiDifficulty ?? 4);
     if (rankedOpp) this.aiP2.setRankedScore(rankedOpp.score);
+    this.review=null;this.reviewPaused=false;
     this.screen = 'battle';
     this._accum = 0;
     this.paused = false;
@@ -14226,8 +14408,8 @@ class GameController {
       round: 1,
       p1Idx: 0,
       p2Idx: 0,
-      p1TotalStats: { damageDealt: 0, hitsLanded: 0, maxCombo: 0, subsUsed: 0, ultsUsed: 0 },
-      p2TotalStats: { damageDealt: 0, hitsLanded: 0, maxCombo: 0, subsUsed: 0, ultsUsed: 0 },
+      p1TotalStats: { actualDamage: 0, damagingHits: 0, damageDealt: 0, hitsLanded: 0, maxCombo: 0, subsUsed: 0, ultsUsed: 0 },
+      p2TotalStats: { actualDamage: 0, damagingHits: 0, damageDealt: 0, hitsLanded: 0, maxCombo: 0, subsUsed: 0, ultsUsed: 0 },
       matchOver: false,
       roundEndingTimer: 0,
       pendingWinnerSlot: null,
@@ -14361,6 +14543,7 @@ class GameController {
 
   trainingHealAndResetCd() {
     if (!this.p1 || !this.p2) return;
+    this.input.clearAll();this._accum=0;this.review=null;this.drawReview();
     this.p1.resetCooldownsAndHeal();
     this.p2.resetCooldownsAndHeal();
     this.world?.showSubtitle('血量/冷却/奥义点已全部回复！', 1.3);
@@ -14371,6 +14554,7 @@ class GameController {
     const sp1 = this.training.savedP1Pos || { x: WORLD.P1_SPAWN_X, y: WORLD.SPAWN_Y, f: 1 };
     const sp2 = this.training.savedP2Pos || { x: WORLD.P2_SPAWN_X, y: WORLD.SPAWN_Y, f: -1 };
     this.input.clearAll();
+    this._accum=0;this.review=null;this.drawReview();
     this.world.invalidateTrainingEntities();
     for (const [ch, sp] of [[this.p1, sp1], [this.p2, sp2]]) {
       ch.resetTrainingLife(sp.x, sp.y, sp.f);
@@ -14414,6 +14598,7 @@ class GameController {
 
   togglePause() {
     if (this.online.connected) return;
+    this._accum=0;
     this.paused = !this.paused;
     this.input.clearAll();
     this.ui.setPauseVisible(this.paused);
@@ -14425,6 +14610,8 @@ class GameController {
       [this.p1.stats, this.match.p1TotalStats],
       [this.p2.stats, this.match.p2TotalStats],
     ]) {
+      dst.actualDamage += src.actualDamage;
+      dst.damagingHits += src.damagingHits;
       dst.damageDealt += src.damageDealt;
       dst.hitsLanded += src.hitsLanded;
       dst.maxCombo = Math.max(dst.maxCombo, src.maxCombo);
@@ -14456,13 +14643,15 @@ class GameController {
       const world = this.world;
       const finisher = world.ultFinisher;
       const life = deadChar.lifeEpoch;
-      setTimeout(() => {
+      const revive=()=>{
         if (this.world !== world || this.screen !== 'battle' || this.mode !== 'training' ||
             !deadChar.isDead || deadChar.lifeEpoch !== life) return;
+        if(this.paused||this.reviewPaused){setTimeout(revive,100);return}
         world.invalidateTrainingEntities(deadChar);
         deadChar.resetTrainingLife(deadChar.baseX, deadChar.baseY, deadChar.facing);
         if (world.ultFinisher === finisher) world.ultFinisher = null;
-      }, isUltKo ? 2700 : 900);
+      };
+      setTimeout(revive,isUltKo ? 2700 : 900);
       return;
     }
 
@@ -14534,7 +14723,7 @@ class GameController {
     if (this.online.guest) {
       this.online.sendControls();
       this.online.guestTick(dt);
-    } else if (!this.paused) {
+    } else if (!this.paused && !this.reviewPaused) {
       this._accum += dt;
       while (this._accum >= WORLD.FIXED_DT) {
         this._accum -= WORLD.FIXED_DT;
@@ -14544,7 +14733,7 @@ class GameController {
     }
 
     const view = this.online.guest ? this.online.preview() : this.world;
-    this.renderer.renderBattle(view, this.paused ? 0 : dt);
+    this.renderer.renderBattle(view, this.paused || this.reviewPaused ? 0 : dt);
     this.ui.updateBattleHud(this);
   }
 
@@ -14580,10 +14769,12 @@ class GameController {
     const w=this.world;
     if(this.mode==='training'){
       const on=this.settings.gameplay.showHitboxes;
-      if(on && !w.traceHit)w.traceHit=e=>{if(e.reason!=='already-hit')w.lastContact=e};
-      if(!on){w.traceHit=null;w.lastContact=null}
+      if(on && !w.traceHit)w.traceHit=w.reviewTrace=e=>{if(e.reason!=='already-hit')w.lastContact=e};
+      if(!on&&w.reviewTrace){if(w.traceHit===w.reviewTrace)w.traceHit=null;w.reviewTrace=null;w.lastContact=null}
     }
+    const prior=this.mode==='training'?{anim:this.p1.attackState,contacts:this.p1.stats.hitsLanded,hits:this.p1.stats.damagingHits,hp:this.p1.stats.actualDamage}:null;
     this.world.step(dt, { p1: p1Input, p2: p2Input });
+    if(prior)this.reviewStep(p1Input,prior,prior.anim!=='无');
 
     if (this.mode !== 'training' && this.world.isFighting && this.world.roundTimer <= 0) {
       this.world.isFighting = false;

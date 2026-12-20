@@ -1533,3 +1533,14 @@ body.force-landscape #netExit {
 body.mobile-compact #trainingDock {display:grid;grid-template-columns:repeat(4,1fr);left:45%;gap:2px;padding:2px;width:39%}
 body.mobile-compact #trainingDock .dock-btn {padding:3px 0;white-space:nowrap}
 body.mobile-compact #battleHud:has(#trainingDock:not(.hidden)) #kitHint {bottom:60px;font-size:11px;padding:2px 5px;left:45%}
+
+/* Training review stays inside the game viewport when rotated. */
+#labPanel { position:absolute; bottom:calc(100% + 28px); left:50%; transform:translateX(-50%); width:360px; padding:10px; background:#080d17ed; color:#f9ecd2; border:1px solid #997341; border-radius:4px; box-shadow:0 4px 16px #0008; z-index:8; pointer-events:auto; text-align:left }
+#labPanel div { display:flex; gap:5px; align-items:center }
+#labPanel b { flex:1; color:#efc57d; font-size:14px }
+#labReadout {display:block; font-size:13px; line-height:1.45; margin-top:4px; white-space:pre-line; overflow-wrap:anywhere}
+#labStep:disabled { opacity:.5 }
+#labOpen[aria-expanded="true"],#labPause[aria-pressed="true"] {background:#8e201c;color:white}
+body.mobile-compact #labPanel {left:56%; width: min(270px,118%); padding:5px; bottom:calc(100% + 24px)}
+body.mobile-compact #labPanel b,body.mobile-compact #labReadout {font-size:11px}
+body.mobile-compact #labPanel .dock-btn {padding:5px 6px}

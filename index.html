@@ -7,7 +7,7 @@
 <meta name="author" content="原作 许沐沐XuMumu">
 <meta name="description" content="woxiao火影 好友对战版，支持 1v1 和 3v3 双人房间。">
 <link rel="icon" href="data:image/svg+xml,%3Csvg viewBox='0 0 32 32' fill='none'%3E%3Crect width='32' height='32' rx='6' fill='%23dc2626'/%3E%3Ccircle cx='16' cy='16' r='9' stroke='%23fde047' stroke-width='3'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="styles.css?v=duel32-slim1-six1-slots-lan1-kits2" />
+<link rel="stylesheet" href="styles.css?v=duel32-events13" />
 </head>
 <body>
   <div id="appShell">
@@ -279,6 +279,10 @@
 
         <!-- Training Dock -->
         <div id="trainingDock" class="training-dock hidden">
+          <aside id="labPanel" hidden>
+            <div><b>上一招</b><button id="labPause" class="dock-btn">暂停</button><button id="labStep" class="dock-btn" disabled>单步</button><button id="labBoxes" class="dock-btn">判定框</button></div>
+            <output id="labReadout" aria-live="off">等待出招</output>
+          </aside>
           <button id="trainMoves" class="dock-btn">出招</button>
           <button id="btnTrainSavePos" type="button" class="dock-btn">设位</button>
           <button id="btnTrainHeal" type="button" class="dock-btn">回复</button>
@@ -286,6 +290,7 @@
           <button id="btnTrainInfFire" type="button" class="dock-btn">无限火力</button>
           <button id="btnTrainToggleAi" type="button" class="dock-btn">人机启动</button>
           <button id="btnTrainNoProt" type="button" class="dock-btn">关闭保护</button>
+          <button id="labOpen" aria-expanded="false" class="dock-btn">复盘</button>
         </div>
 
         <!-- Mobile HUD Controls -->
@@ -499,10 +504,10 @@
       }
     }, 3500);
   </script>
-  <script defer src="dist/game_data.js?v=hit49"></script>
+  <script defer src="dist/game_data.js?v=hit50"></script>
   <script defer src="vendor/lan-qr.js"></script>
   <script defer src="vendor/peerjs.min.js"></script>
-  <script defer src="dist/game_bundle.js?v=combat12-apk1"></script>
+  <script defer src="dist/game_bundle.js?v=combat13-events1"></script>
 <dialog id="netDialog" aria-labelledby="netHeading">
   <header><h2 id="netHeading">好友联机</h2><small>VER 1.0</small><button id="netClose" class="btn-chip">返回　×</button></header>
   <p>原作 许沐沐XuMumu · 请使用同一版本与线路。<br>直连可能向对方显示 IP，请只邀请好友。</p>
