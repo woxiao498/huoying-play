@@ -2411,6 +2411,8 @@ class CharacterEntity {
     const fn = ev.fn;
     const pInt = ev.int || 0;
     if (fn === 'A动画事件') {
+      const impulse=this.timelines[this.currentAnim]?.impulses?.[this.firedEventIdx-1];
+      if(impulse)this.dashHorizontal(...impulse);
       if (this.kit?.onAnimEvent) this.kit.onAnimEvent(this, this.currentAnim, pInt, world);
     } else if (fn === '普攻下一段可接') {
       this.cancel.attack = pInt !== 0;
@@ -2608,6 +2610,15 @@ class CharacterEntity {
   }
 
   // ==================== MOVEMENT HELPERS ====================
+  stopAtOpponent(world, lane) {
+    if (!this.isDashing || this.dashDirX !== this.facing) return;
+    const foe = world.findNearestEnemy(this);
+    if (!foe || foe.isDead || foe.isInvuln || Math.abs(foe.baseY - this.baseY) > lane ||
+        (foe.baseX - this.dashStartX) * this.facing < 0 || (foe.baseX - this.baseX) * this.facing > 1.5) return;
+    this.baseX = clamp(foe.baseX - 1.5 * this.facing, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
+    this.hardStop();
+  }
+
   dashHorizontal(dist, speed, drag) {
     this.isDashing = true;
     this.dashDirX = speed > 0 ? this.facing : -this.facing;
@@ -10735,7 +10746,7 @@ const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
-const DUEL_RULES = 'combat11-actions1';
+const DUEL_RULES = 'combat12-actions1';
 class OnlineDuel {
   constructor(game) {
     this.game = game;
@@ -12777,7 +12788,7 @@ class UIManager {
 
 
   /* ===== src/engine/characters/jf_naruto.js ===== */
-// Animation and event times come from the supplied clips. Damage and ranges are web tuning.
+// Animation and event times come from the supplied clips. Direct events use APK boxes. Extra effect hits use web tuning.
 const JfNarutoKit = {
   init(ch) {
     ch.kitState = { clone: null, boost: 0 };
@@ -12791,6 +12802,7 @@ const JfNarutoKit = {
       ch.playAnim('待机', 0);
     }
     const state = ch.kitState;
+    if(ch.attackState==='普攻5段')ch.stopAtOpponent(world,1.5);
     if (state.clone && !state.clone.alive) state.clone = null;
     const chain=state.chain;
     if(chain){
@@ -12928,18 +12940,21 @@ const JfNarutoKit = {
     const at = d => clamp(ch.baseX + d * dir, WORLD.MAP_X_MIN, WORLD.MAP_X_MAX);
     const hit = (...args) => this.hit(ch, w, ...args);
     const play = key => w.playSfx(ch.config.audio[key]);
+    // Event numbers repeat within a clip. Use the dispatched ordinal, including non-attack events.
+    const direct=ch.timelines[anim]?.direct?.[ch.firedEventIdx-1];
+    if(direct)sourceStrike(ch,w,direct);
     if (anim === '出场') play('intro');
     if (anim === '子技能') play('s1');
-    if (/^普攻[1-3]段$/.test(anim) && f === 2) {
+    if (/^普攻[1-3]段$/.test(anim) && direct) {
       play('a' + anim[2]);
-      hit('普攻', 100 + 20 * Number(anim[2]), 1.55, 3.8);
+
     } else if (anim === '普攻4段') {
       const name = f === 2 ? '分身4a1' : '分身4a2';
       this.effect(ch, w, name, at(f === 2 ? 1 : 3), f === 2 ? dir : -dir,
         (fx, _, n) => { if (n === 5 && !ch.isDead) hit('普攻', 105, 1, 4, 7, fx); });
     } else if (anim === '普攻5段') {
       if (f === 1) play('a5');
-      if (f === 4 || f === 7) hit('普攻', 100, 1.8, 4, 6);
+      if (f === 4) hit('普攻', 100, 1.8, 4, 6);
       if (f === 11) hit('普攻', 310, 2, 4.8, 12);
     } else if (anim === '一技能1段' && f === 4) {
       const clone = this.effect(ch, w, '分身一技能1', at(0.8), dir, (fx, _, n) => {
@@ -12953,19 +12968,12 @@ const JfNarutoKit = {
       const dist = target ? (target.baseX - clone.x) * dir - 0.8 : 6;
       clone.moveHorizontal(clamp(dist, 0.1, 6), 12);
       clone.clampBounds = true;
-    } else if (anim === '一技能滑普攻' && f === 2) {
-      hit('一技能', 245, 1.5, 5, 8);
+
     } else if (anim === '强化普攻' && (f === 2 || f === 5)) {
       hit('普攻', 190, 1.8, 4.6, f === 5 ? 9 : 0);
     } else if (anim === '二技能1段' || anim === '二技能长按') {
       const charged = anim === '二技能长按';
       if (!charged && f === 2) this.effect(ch, w, '分身二技能', at(-1.3));
-      if (f === (charged ? 16 : 6)) {
-        const enemy = w.findNearestEnemy(ch);
-        const gap = enemy ? (enemy.baseX - ch.baseX) * dir : 8;
-        if (gap > 3) ch.dashHorizontal(Math.min(gap - 3, charged ? 6 : 3), 18, 60);
-      }
-      if (charged ? [19,21,23].includes(f) : f === 7) hit('二技能', charged ? 105 : 52, 2.5, 5);
       if (f === (charged ? 25 : 9)) {
         hit('二技能', charged ? 480 : 355, 3, 6, charged ? 14 : 10);
         this.effect(ch, w, '二技能螺旋丸爆炸', at(3));
@@ -12976,7 +12984,7 @@ const JfNarutoKit = {
         this.effect(ch, w, '分身奥义中', at(-1.5));
         this.effect(ch, w, '分身奥义右', at(1.5), -dir);
       }
-      if ([10,16,20,25,38,44,48,52,56,60,64,68,74].includes(f)) {
+      if ([10,16,20,25,38,74].includes(f)) {
         hit('奥义', 115, 3, 8, 6);
       }
       if (f === 78) {
@@ -13001,7 +13009,7 @@ function makeLeeKit(base,{begin,skill,sourceStrike,valid}) {
     moves:{
       '三技能1段':[[.13333334],250,5,{dash:3,follow:true}],
       '三技能2段':[[.13333334,.33333334],310,6],
-      '三技能3段':[[.23,.32,.45,.65,1],520,7,{slam:22}],
+      '三技能3段':[[.23,.32,.45],312,7],
       '三技能3段2':[[.217,.317,.666],450,6,{slam:22}],
       '一技能4段':[[.20],440,5],
       '三技能4段':[[.16667],440,6],
@@ -13199,6 +13207,7 @@ function makeLeeKit(base,{begin,skill,sourceStrike,valid}) {
       const a=c.kitState.action,s=state(c);
       if(a && a.move.anim===c.attackState && c.hitState==='无'){
         if(c.isFrozen||w.battleTimeStop)return;
+        if(c.attackState.startsWith('三技能'))c.stopAtOpponent(w,1.6);
         if(special(c,w,a))return;
         if(/^一技能[12]段$/.test(c.attackState)&&!a.locked){
           const victim=w.findNearestEnemy(c);
@@ -13212,6 +13221,14 @@ function makeLeeKit(base,{begin,skill,sourceStrike,valid}) {
 
 
   /* ===== src/engine/characters/six.js ===== */
+function sourceStrike(ch,w,{box,reverse}) {
+  const dir = ch.facing;
+  const [x,kbDir,pullX] = dir < 0 ? reverse : [box.x,box.kbDir,box.pullX];
+
+  const release=ch.charId==='kurama' && ch.currentAnim.startsWith('普攻5段')
+    ? {breakGrabTag:'九尾抓取',vsGrab:box.vsAir} : {};
+  return w.spawnAttackBox({...box,...release, label:ch.currentAnim, owner:ch, x:ch.baseX+x, y:ch.baseY+box.y, kbDir, pullX});
+}
 // Times use the source clip clock. Damage, reach and cancel windows use web rules.
 const expansionKits = (() => {
   const skill = (anim, cd, times, damage, reach, extra = {}) =>
@@ -13617,16 +13634,16 @@ const expansionKits = (() => {
     if(id==='jiraiya')return jiraiyaBranch(ch,w,a,next);
     return false;
   }
-  function sourceStrike(ch,w,{box,reverse}) {
-    const dir = ch.facing;
-    const [x,kbDir,pullX] = dir < 0 ? reverse : [box.x,box.kbDir,box.pullX];
-
-    const release=ch.charId==='kurama' && ch.currentAnim.startsWith('普攻5段')
-      ? {breakGrabTag:'九尾抓取',vsGrab:box.vsAir} : {};
-    return w.spawnAttackBox({...box,...release, label:ch.currentAnim, owner:ch, x:ch.baseX+x, y:ch.baseY+box.y, kbDir, pullX});
-  }
   function strike(ch,w,act) {
     const {move,type,index}=act;
+    const direct=ch.timelines[ch.currentAnim]?.direct;
+    if(direct){
+      const spec=Object.values(direct).find(row=>Math.abs(row.t-move.times[index])<1e-5);
+      if(spec){
+        // The web Q key is independent of I's once-per-cast orb flag.
+        return sourceStrike(ch,w,ch.charId==='lee'?{...spec,box:{...spec.box,orbType:type}}:spec);
+      }
+    }
     const enemy=w.findNearestEnemy(ch);
     const last=index===move.times.length-1;
     const ult=type==='奥义', basic=type==='普攻';
@@ -13659,7 +13676,7 @@ const expansionKits = (() => {
     return w.spawnAttackBox({
       breakGrabTag:act.breakTag||move.breakTag||'',vsGrab:lift?launch:{eff:'僵直',param:.65,anim:'地面受击1'},
       owner:ch,label:ch.currentAnim,x,y:ch.baseY,
-      w:width,h:ult?4:move.repel?3:2,airRange:[0,10],duration:.075,
+      w:width,h:ult?4:move.repel?3:2,airRange:[0,type==='组合技'&&index>1?25:10],duration:.075,
       dmg:Math.round(move.damage/move.times.length),orbType:type==='组合技'?'暂无':type,power:ult?3:basic?0:1,
       vsStand:lift?launch:{eff:'僵直',param:ult ? .95 : .68,anim:'地面受击1'},vsAir:launch,vsGround:launch,
       pullEff:move.pull?'水平吸附':'暂无',pullX:(2-offset)*dir,pullTime:.4,pullSpd:30,
@@ -13727,14 +13744,15 @@ const expansionKits = (() => {
       ch.changeUltPoints(1);
       ch.setCooldown('秘卷',18);
       ch.animTime=1.5769231;
-      ch.kitState.action.move=skill('秘卷反弹',0,[1.8461539],500,9,{repel:true});
+      const act=ch.kitState.action;
+      act.strikes=Object.values(ch.timelines['秘卷反弹'].direct);
     },
     dragonUlt(ch,w,ctx){
       if(ch.charId!=='madara'||!ctx.justPressed||ch.ultPoints<2||ch.hitState!=='无'||
          !ch.kitState.action?.riding||ch.attackState!=='二技能1段'||ch.airHeight<=.1)return false;
       ch.ultPoints-=2;
       ch.land();
-      begin(ch,w,skill('组合技',0,[1.6,2.5,3.3,4.3,5.75],1950,9),'组合技',ch.config.audio.ult);
+      begin(ch,w,skill('组合技',0,[1.6,2.65,3.3,4.3,5.75],1950,9),'组合技',ch.config.audio.ult);
       ch.kitState.action.combo=true;
       return true;
     },
