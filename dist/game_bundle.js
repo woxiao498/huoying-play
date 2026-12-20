@@ -3866,6 +3866,11 @@ class BattleWorld {
       }
     }
 
+    // Sample tracking positions before either fighter advances this tick.
+    for(const ch of this.characters){
+      ch.stepStartX=ch.baseX;
+      ch.stepStartY=ch.baseY;
+    }
     // 4. Update all characters
     for (const ch of this.characters) {
       ch.update(dt, this, inputsBySlot[ch.slot]);
@@ -4612,7 +4617,7 @@ class AIController {
       };
       const alt={
         white_mask:[[0,U]],edo_tobirama:[[0,U,100]],taka_sasuke:[[0,I],[60,I],[160,I]],
-        jf_naruto:[[0,U],[25,U],[50,U]],minato:[[0,U,25],[75,Q],[104,A]],pain:[[0,I,90]],
+        jf_naruto:[[0,U],[25,U],[50,U]],minato:[[0,U,25],[75,I],[81,A]],pain:[[0,I,90]],
         madara:[[0,U],[125,I]],kurama:[[0,I],[23,U]],jiraiya:[[0,A,170],[225,I]]
       };
       const keys=(r.turn%2&&alt[ch.charId])||choices[ch.charId];
@@ -4624,9 +4629,10 @@ class AIController {
     if(world.battleTimeStop)return true;
     if(r.time>0&&r.keys.some(([at])=>at===r.time)){
       const missed=ch.stats.hitsLanded===r.hits;
-      // Recall and the jumping Rasengan are legal before a hit. Only the teleport needs a mark.
-      const needsHit=ch.charId==='white_mask'||ch.charId==='minato'&&r.time===75||ch.charId==='lee'&&r.time>=33;
-      if(dy>2.8||target.isInvuln||needsHit&&missed||dx>9&&missed){
+      // A planted kunai allows a swap even when the throw missed.
+      const needsHit=ch.charId==='white_mask'||ch.charId==='lee'&&r.time>=33;
+      const swap=ch.charId==='minato' && r.keys.at(-1)[1]==='attack';
+      if(swap ? ch.kitState.markTime<=0 : dy>2.8||target.isInvuln||needsHit&&missed||dx>9&&missed){
         r.keys=null;return false;
       }
     }
@@ -9547,7 +9553,7 @@ class GameRenderer {
       ctx.beginPath();ctx.arc(0,-1.59,.15,0,Math.PI*2);ctx.fill();ctx.stroke();ctx.restore();
     }
     if(ch.hitState!=='无')return;
-    const flash=ch.attackState==='普攻4段'?t-.033:ch.attackState==='子技能换位'?t-.2:1;
+    const flash=ch.attackState==='普攻4段'?t-.033:s.action?.swapAt!=null?t-s.action.swapAt:1;
     if(flash>=0 && flash<.18){
       const p=this.worldToScreen(ch.baseX,ch.baseY+2,cam);
       ctx.save();ctx.translate(p.sx,p.sy);ctx.scale(ppu,ppu);
@@ -10985,7 +10991,7 @@ function battleDigest(game) {
       p.s1Stage2Timer,p.s2Stage2Timer,p.stats?.subsUsed,p.isInvuln,p.isSuperArmor,p.cancel,
       s.foxSlot,s.foxSubs,s.foxEpoch,s.markTimer,s.markedEnemy?.slot,s.ballTargetX,s.ballTargetY,
       s.currentClone?.animTime,s.comboClone?.state?.canSwap,s.comboClone?.animTime,
-      s.lee,s.normal,s.markTime,s.mark,s.lock,s.action?.pinBranch,s.kunaiTarget,s.boost,s.charge,s.fire,s.follow,s.reserve,s.partner,
+      s.lee,s.normal,s.markTime,s.mark,s.lock,a?.pinBranch,a?.earlySlide,a?.resumed,a?.swapStart,a?.released,s.kunaiTarget,s.boost,s.charge,s.fire,s.follow,s.reserve,s.partner,
       s.spaceEligible,s.kamuiGrabTimer,s.inKamuiSpace,clone?.alive,clone?.facing,clone?.animTime,clone?.x,
       a?.index,a?.locked,a?.confirmed,a?.move?.anim]);
     let h=2166136261;
@@ -11045,7 +11051,7 @@ const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
-const DUEL_RULES = 'range18';
+const DUEL_RULES = 'range19';
 class OnlineDuel {
   constructor(game) {
     this.game = game;
@@ -12930,7 +12936,12 @@ class UIManager {
       note='一技能续段 · '+s.chain.queued+'/3';
     } else if(local.charId==='minato'){
       note='飞雷神 '+s.charge+'/3'+(s.markTime>0?' · 插标 '+Math.min(10,Math.ceil(s.markTime))+'s':s.kunaiTarget?' · 已锁定':'');
-      if(s.markTime>0&&s.mark&&s.charge>0&&local.attackState==='无')action='换位';
+      if(s.markTime>0 && s.mark){
+        const a=s.action,t=local.animTime+1e-5;
+        if(a && t>=a.swapLate)note+=' · 普攻换位收招';
+        else if(a && !a.resumed && t>=a.swapStart && t<a.swapEnd)note+=' · 普攻换位续招';
+        else if(local.attackState==='无')note+=' · 技能滑普攻';
+      }
     } else if(local.charId==='madara'){
       note=s.boost>0?'须佐 '+Math.ceil(s.boost)+'s':s.fire>0?'木龙联动':'须佐需 2 点';
       if(s.action?.riding&&local.airHeight>.1)note=local.ultPoints>=2?'奥义下砸 · 普攻落地':'普攻落地';
@@ -13705,6 +13716,13 @@ const expansionKits = (() => {
       (timeline.events.some(e => e.fn === '普攻下一段可接') || ch.charId==='minato' && move.anim==='普攻1段');
     const fourth = ch.charId === 'lee' && move.anim === '普攻4段' ? [] : null;
     ch.kitState.action = {move, type, contacts:[], index:0, strikes:timeline?.strikes, dashIndex:0, sourceWindow, fourth};
+    if(ch.charId==='minato' && (type==='一技能'||type==='二技能')){
+      const act=ch.kitState.action;
+      act.swapEnd=timeline.events.find(e=>e.fn==='死水取消换位前摇可接')?.t;
+      act.swapLate=timeline.events.find(e=>e.fn==='死水换位后摇可接')?.t;
+      const gold=timeline.events.find(e=>e.fn==='死水换位前摇可接');
+      if(gold){act.swapStart=gold.t;act.resumeFrame=gold.int}
+    }
     if(ch.charId==='jiraiya')partnerAction(ch,move.anim);
     if (sound) w.playSfx(sound);
   }
@@ -13719,11 +13737,48 @@ const expansionKits = (() => {
     ch.kitState.mark={x:clamp(x,WORLD.MAP_X_MIN,WORLD.MAP_X_MAX),y};
     ch.kitState.markTime=10.2;
   }
-  function swap(ch,protect=true) {
+  function swap(ch,protection=.18) {
     const {x,y}=ch.kitState.mark, oldX=ch.baseX, oldY=ch.baseY;
     ch.baseX=x; ch.baseY=y;
     mark(ch,oldX,oldY);
-    if(protect)ch.setInvuln(.18);
+    ch.setInvuln(protection);
+  }
+  // A normal Minato exchanges places with a planted kunai through attack input.
+  // Only startup resumes the casting animation. Recovery cancels the move.
+  function minatoSwap(ch,w,a){
+    const s=ch.kitState, name=a.move.anim, t=ch.animTime+1e-5;
+    if(!s.mark || s.markTime<=0 || (!a.swapEnd && !a.swapLate))return false;
+    const late=t>=a.swapLate;
+    if(!late && (a.resumed || a.swapEnd==null || t>=a.swapEnd))return false;
+    if(!ch.command?.jp.attack && !a.earlySlide)return false;
+    if(!late && (a.swapStart==null || t<a.swapStart)){
+      // Retain the first few ticks of a fast swipe only until this cast opens.
+      a.earlySlide=true;
+      return true;
+    }
+    a.earlySlide=false;
+    for(const box of w.hitboxes)if(box.owner===ch && box.isFollowOwnerBox)box.alive=false;
+    ch.hardStop();
+    swap(ch,.15);
+    const foe=w.findNearestEnemy(ch);
+    if(foe && !ch.inputDir.x)ch.setFacing(foe.stepStartX-ch.baseX);
+    const slot=a.type==='一技能'?'s1':'s2';
+    if(!name.includes('金身') && s.charge<3 && !(late && name==='一技能命中连段')){
+      ch.cd[slot]+=2;
+      ch.cdMax[slot]=Math.max(ch.cdMax[slot],ch.cd[slot]);
+    }
+    if(late){
+      ch.land();
+      begin(ch,w,clip('技能换位后摇'),a.type);
+    }else{
+      // Keep the original cast and its meter. Seeking must not repeat its startup.
+      ch.enterAttackStage(name,name,a.resumeFrame,true,w);
+      a.resumed=true;
+      a.released=true;
+      a.goldGround=false;
+    }
+    s.action.swapAt=ch.animTime;
+    return true;
   }
   // Follow-ups are permissions from one action, independent of orb credit and cooldown.
   function canFollow(ch,w,slot){
@@ -13805,13 +13860,7 @@ const expansionKits = (() => {
     if(!ctx.justPressed || s.lock>0)return false;
     if(ch.charId==='kurama')return followFox(ch,w,1);
     if(ch.attackState!=='无')return false;
-    if(ch.charId==='minato' && s.markTime>0 && s.mark && s.charge>0) {
-      // One web charge is 25 energy. The exchange itself is animation event 2.
-      s.charge--;
-      ch.land();ch.hardStop();ch.setInvuln(.5);
-      for(const k of ['s1','s2'])ch.cd[k]=Math.max(0,ch.cd[k]-2);
-      begin(ch,w,clip('子技能换位'),'子技能',ch.config.audio.a3);
-    } else if(ch.charId==='madara') {
+    if(ch.charId==='madara') {
       if(!s.boost && ch.ultPoints<2)return false;
       if(!s.boost)ch.ultPoints-=2;
       s.boost=s.boost?0:10;
@@ -13961,13 +14010,10 @@ const expansionKits = (() => {
     }
     if(id==='minato'){
       if(name==='普攻5段' && t<.5 && ch.airHeight>4.5)ch.hover(4.5);
+      if(minatoSwap(ch,w,a))return true;
       if(a.goldGround && hold && t>=.2)return next(clip('二技能金身抓取'));
-      if(slide && s.markTime>0 && !s.lock && (name==='一技能1段'||name==='二技能1段')){
-        swap(ch);s.lock=2;
-        return next(clip('技能换位后摇'));
-      }
       if(name==='一技能1段'){
-        if((slide || hold && t>=.2) && !a.index){
+        if(hold && t>=.2 && !a.index){
           next(clip('一技能高跳'));ch.jump(4,15,10);return true;
         }
         if(hit){faceAt(ch,foe,1);return next(clip('一技能命中连段'));}
@@ -14167,11 +14213,10 @@ const expansionKits = (() => {
     if(name==='普攻1段'){
       if(code===22)ch.cancel.attack=true;
       if(code===2)act.pinBranch=true;
-    }else if(name==='子技能换位' && code===2){
-      swap(ch,false);
-      // Neutral follow-up should face back into the fight after crossing over.
-      const foe=w.findNearestEnemy(ch);
-      if(foe && !ch.inputDir.x)ch.setFacing(foe.baseX-ch.baseX);
+    }else if((name==='一技能1段'||name==='一技能高跳') && code===1){
+      act.swapStart=ch.animTime;act.resumeFrame=10;
+    }else if(name==='二技能1段' && code===11){
+      act.swapStart=ch.animTime;act.resumeFrame=24;
     }else if(name==='普攻3段' && code===2){
       throwMinato(ch,w,act,'死水3a苦无',0);
     }else if(name==='普攻4段' && code===1){
@@ -14180,9 +14225,9 @@ const expansionKits = (() => {
       const t=w.findNearestEnemy(ch),m=s.kunaiTarget,x=ch.inputDir.x;
       ch.teleport4Way(4,6.5,1.3);
       if(m && valid(t) && m.slot===t.slot && m.life===t.lifeEpoch && m.subs===t.stats.subsUsed &&
-          (!x || (t.baseX-ch.baseX)*x>=0)){
-        ch.baseX=clamp(t.baseX-4*ch.facing,WORLD.MAP_X_MIN,WORLD.MAP_X_MAX);
-        ch.baseY=t.baseY;
+          (!x || (t.stepStartX-ch.baseX)*x>=0)){
+        ch.baseX=clamp(t.stepStartX-4*ch.facing,WORLD.MAP_X_MIN,WORLD.MAP_X_MAX);
+        ch.baseY=t.stepStartY;
       }
     }else if(name==='普攻5段' && code===1){
       ch.jump(4.5,50,10);
@@ -14318,14 +14363,13 @@ const expansionKits = (() => {
       const recovery=ch.charId==='jiraiya' && ctx.isFresh && act?.move.anim===ch.attackState &&
         ['一技能','二技能'].includes(act.type) && (ch.cancel.s2 ||
           (ch.attackState==='一技能超大玉' && ch.animTime>=1.65));
-      const swapFollow=ch.charId==='minato' && ch.attackState==='子技能换位' && ch.cancel.attack;
-      if (ch.attackState!=='无' && !recovery && !swapFollow && (!prev || prev>=count || !ch.cancel.attack)) return false;
+      if (ch.attackState!=='无' && !recovery && (!prev || prev>=count || !ch.cancel.attack)) return false;
       if (ch.charId==='lee' && prev===4 && !ch.kitState.action?.confirmed) return false;
       const gated=prev===4 && ['pain','kurama'].includes(ch.charId);
       const target=gated && w.findNearestEnemy(ch);
       if(gated && (!ch.kitState.action?.confirmed || !valid(target) || target.hitState!=='抓取' || target.followGrabOwner!==ch))return false;
       const pinBranch=ch.charId==='minato' && prev===1 && act?.pinBranch;
-      const n=swapFollow?4:recovery||pinBranch?5:prev+1;
+      const n=recovery||pinBranch?5:prev+1;
       const boosted=ch.kitState.boost>0 && n<=4;
       let anim='普攻'+n+'段'+(boosted?'（须佐）':'');
       if(ch.charId==='jiraiya')anim+=ch.kitState.normal?(n===6?'火':'普'):(n===6?'刺':'');
@@ -14351,8 +14395,7 @@ const expansionKits = (() => {
           m.time-=dt;
           if(m.time<=0 || !t || t.isDead || t.slot!==m.slot || t.lifeEpoch!==m.life || t.stats.subsUsed!==m.subs)state.kunaiTarget=null;
         }
-        // An accepted swap reserves the pin through its startup.
-        if(!state.markTime && ch.attackState!=='子技能换位')state.mark=null;
+        if(!state.markTime)state.mark=null;
       }
       if(ch.charId==='madara'&&ch.isShield&&ch.attackState!=='秘卷反弹')ch.endShield();
       if(ch.hitState!=='无')state.follow=0;
@@ -14444,7 +14487,7 @@ const drills={
  edo_tobirama:[['分身连斩','U0/100','一技能3段长按'],['换位合击','I U9','组合技'],['苦无起手','I','二技能']],
  taka_sasuke:[['一技滑攻','U J12','滑普攻'],['插刀接雷球','I I60 I160','雷球'],['组合快捷键','H','组合技']],
  jf_naruto:[['分身三拳','U U25 U50','攻击3'],['换位追击','U J26/8 I92','二技能1段'],['分身召回','U Q25','子技能']],
- minato:[['飞雷神标记','U','标记'],['高跳接空中丸','U0/25 I75/26','盖帽'],['换位接飞雷神','U0/25 Q75 J104','普攻4段']],
+ minato:[['飞雷神标记','U','标记'],['高跳接空中丸','U0/25 I75/26','盖帽'],['插标后二技能滑普攻','U0/25 I75 J81','二技能1段']],
  pain:[['长按吸抓','U0/275','一技能4段'],['四段抓取','J0/185','普攻4段'],['持续神罗','I0/90','二技能2段']],
  madara:[['火海木龙','U I125','二技能2段'],['木龙下砸','I O35','组合技'],['须佐起手','Q U8','须佐']],
  kurama:[['四段抓取','J0/190','普攻4段'],['尾兽玉','I U23','组合技二'],['子技追击','I Q23','子技能一']],
@@ -14462,12 +14505,13 @@ function drillObserve(g,r){
  if(s.markTime>0||s.kunaiTarget)names.push('标记');
  if(s.inKamuiSpace)names.push('空间');
  if(s.inKamuiSpace)r.space=true;
- if(a.currentAnim.includes('滑普攻')||a.currentAnim==='子技能换位'&&a.animTime>=.2)r.swap=true;
+ if(a.currentAnim.includes('滑普攻'))r.swap=true;
+ if(r.id==='minato' && a.attackState==='二技能1段' && s.action?.resumed && r.swapHp==null)r.swapHp=b.hp;
  if(names.some(n=>n?.includes(r.recipe[2]))){
   r.seen=true;
   if(r.recipe[2]==='雷球')r.ball ||= w.effects.some(f=>f.state?.detonated);
  }
- const valid=r.recipe[2]==='雷球'?r.ball:r.recipe[0]==='神威奥义'?r.space&&a.ultPoints<4:['换位追击','换位接飞雷神'].includes(r.recipe[0])?r.swap:true;
+ const valid=r.recipe[2]==='雷球'?r.ball:r.recipe[0]==='神威奥义'?r.space&&a.ultPoints<4:r.recipe[0]==='换位追击'?r.swap:r.id==='minato'&&r.recipe[2]==='二技能1段'?b.hp<r.swapHp:true;
  const lost=r.hp-b.hp;
  if(valid&&r.seen&&lost>0&&r.presses>=r.keys.length){r.status='达成 · 实扣 '+lost;r.done=true}
  else if(r.t>r.limit||a.isDead||b.isDead){r.status=lost<=0?'未命中 · 检查距离和纵深':r.presses<r.keys.length?'缺少输入 · 再试':'派生未接上 · 检查节奏和点数';r.done=true}
