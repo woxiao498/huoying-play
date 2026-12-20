@@ -8467,7 +8467,15 @@ class AssetManager {
         this.stats.imagesLoaded += 1;
         resolve(img);
       };
+      let retries=0;
       img.onerror = () => {
+        // A transient Pages error shouldn't strand an otherwise complete battle load.
+        if(!this.isFileProtocol && retries<2){
+          const retry=new URL(relPath,document.baseURI);
+          retry.searchParams.set('retry',String(++retries));
+          setTimeout(()=>{img.src=retry.href},retries*450);
+          return;
+        }
         this.stats.imagesFailed += 1;
         const msg = `图像加载失败: ${relPath}`;
         this.failed.push(msg);
