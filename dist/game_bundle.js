@@ -12598,6 +12598,8 @@ class UIManager {
     const inFinisher = Boolean(world.ultFinisher && !world.ultFinisher.done);
     const hudEl = $('battleHud');
     const local=game.online.guest?p2:p1, s=local.kitState;
+    const available=c=>world.isFighting&&!c.isDead&&!c.isFrozen&&c.hitState==='无';
+    const foxWindow=c=>c.charId==='kurama'&&c.kitState.follow>0&&available(c)&&c.kit.canFollowFox(c,world);
     let action='', note='';
     if(local.charId==='lee'){
       const l=s.lee;
@@ -12615,30 +12617,32 @@ class UIManager {
       note='一技能续段 · '+s.chain.queued+'/3';
     } else if(local.charId==='minato'){
       note='飞雷神 '+s.charge+'/3'+(s.markTime>0?' · 标记 '+Math.ceil(s.markTime)+'s':'');
-      if(s.markTime>0)action='换位';
+      if(s.markTime>0&&s.mark&&local.attackState==='无')action='换位';
     } else if(local.charId==='madara'){
       note=s.boost>0?'须佐 '+Math.ceil(s.boost)+'s':s.fire>0?'木龙联动':'须佐需 2 点';
       if(s.action?.riding&&local.airHeight>.1)note=local.ultPoints>=2?'奥义下砸 · 普攻落地':'普攻落地';
-      else if(s.boost>0 || local.ultPoints>=2)action=s.boost?'解除':'须佐';
+      else if(local.attackState==='无'&&(s.boost>0 || local.ultPoints>=2))action=s.boost?'解除':'须佐';
     } else if(local.charId==='jiraiya'){
       note=(s.normal?'常态':'仙人')+' · 5A长按切换';
       if(s.normal && s.markTime>0)note='常态 · 长按一技能回仙 '+Math.ceil(s.markTime)+'s';
       if(local.kit.canFollow(local,world,2))note='二技能 · 续荡秋千';
       if(local.attackState==='一技能丸跑')note='蓄丸 · 普攻出招';
       if(local.attackState==='二技能针普')note='针地藏 · 普攻提前解除';
-    } else if(local.charId==='kurama' && s.follow>0){
-      action='追击'; note=local.cd.s1<=0?'一技尾兽玉 · 二技追击':'二技能可再按';
+    } else if(foxWindow(local)){
+      action='追击'; note=local.cd.s1<=0?'一技尾兽玉 · 二技续段':'二技续段';
     } else if(local.charId==='white_mask'){
       if(s.inKamuiSpace)note='神威空间 '+Math.ceil(world.kamuiTime)+'s';
-      else if(s.spaceEligible && s.kamuiGrabTimer>0){
+      else if(s.spaceEligible && s.kamuiGrabTimer>0 && !world.kamuiSpaceActive &&
+          !local.attackState.includes('奥义') && s.kamuiTargets.some(t=>!t.isDead&&t.hitState==='抓取'&&t.grabTag==='白面具抓取')){
         if(local.ultPoints>=2)action='神威';
         else note='神威需 2 点';
       }
     }
-    if(s.lock>0 || local.isDead)action='';
+    if(s.lock>0 || local.isDead || (local.charId!=='lee'&&!available(local)))action='';
     const btn=$('wheelBtnExtra'), hint=$('kitHint');
     btn.classList.toggle('hidden',!action);
     if(action && btn.textContent!==action)btn.textContent=action;
+    if(action && btn.title!==action)btn.title=action;
     const key=game.input.keybinds.p1.subSkill?.replace(/^Key/,'')||'子技';
     const label=[note,action && (hudEl.classList.contains('hud-pc')?key+' ':'')+action].filter(Boolean).join(' · ');
     if(hint.textContent!==label)hint.textContent=label;
@@ -12727,7 +12731,10 @@ class UIManager {
       };
 
       const s1MultiActive = ch.s1Stage2Timer > 0 || ch.s1Stage3Timer > 0;
-      const s2MultiActive = ch.s2Stage2Timer > 0 || ch.s2Stage3Timer > 0;
+      const fox=foxWindow(ch);
+      const s2MultiActive = fox || ch.s2Stage2Timer > 0 || ch.s2Stage3Timer > 0;
+      const s2Secs=fox?ch.kitState.follow:ch.yellowSecs?.s2||0;
+      const s2Ratio=fox?s2Secs/1.6:ch.yellowBars.s2;
 
       setCd(`${pcP}CdS1`, ch.cd.s1, s1MultiActive);
       setCd(`${pcP}CdS2`, ch.cd.s2, s2MultiActive);
@@ -12756,9 +12763,9 @@ class UIManager {
       }
 
       $(`${pcP}YelS1`).style.width = `${Math.round(ch.yellowBars.s1 * 100)}%`;
-      $(`${pcP}YelS2`).style.width = `${Math.round(ch.yellowBars.s2 * 100)}%`;
+      $(`${pcP}YelS2`).style.width = `${Math.round(s2Ratio * 100)}%`;
       setYellowRing(`${pcP}YelRingS1`, `${pcP}YelTxtS1`, ch.yellowBars.s1, ch.yellowSecs?.s1 || 0);
-      setYellowRing(`${pcP}YelRingS2`, `${pcP}YelTxtS2`, ch.yellowBars.s2, ch.yellowSecs?.s2 || 0);
+      setYellowRing(`${pcP}YelRingS2`, `${pcP}YelTxtS2`, s2Ratio, s2Secs);
 
       if (prefix === (game.online.guest ? 'p2' : 'p1')) {
         const ultBtn = $(pcP + 'UltImg').parentElement;
@@ -12770,7 +12777,7 @@ class UIManager {
         setCd('cdScroll', ch.cd.scroll);
         setCd('cdSummon', ch.cd.summon);
         setYellowRing('wheelYelRingS1', 'wheelYelTxtS1', ch.yellowBars.s1, ch.yellowSecs?.s1 || 0);
-        setYellowRing('wheelYelRingS2', 'wheelYelTxtS2', ch.yellowBars.s2, ch.yellowSecs?.s2 || 0);
+        setYellowRing('wheelYelRingS2', 'wheelYelTxtS2', s2Ratio, s2Secs);
         $('wheelUltWater').style.height = `${(ch.ultPoints / ch.maxUltPoints) * 100}%`;
       }
     };
@@ -13454,11 +13461,16 @@ const expansionKits = (() => {
     if(heldGrab) s.action.breakTag='超哥普攻1';
     return true;
   }
-  function followFox(ch,w,slot) {
+  function canFollowFox(ch,w) {
     const s=ch.kitState;
     const foe=w.findNearestEnemy(ch);
     if(!valid(foe)||s.foxSlot!==foe.slot||s.foxEpoch!==foe.lifeEpoch||s.foxSubs!==foe.stats.subsUsed)return false;
     if (!s.follow || (ch.attackState!=='无' && !['二技能1段','二技能空中'].includes(ch.attackState))) return false;
+    return true;
+  }
+  function followFox(ch,w,slot) {
+    if(!canFollowFox(ch,w))return false;
+    const s=ch.kitState;
     s.follow=0;
     if(slot===3){
       ch.setCooldown('一技能',kits.kurama[0].cd);
@@ -13799,7 +13811,7 @@ const expansionKits = (() => {
     });
   }
   const kit = {
-    canFollow,
+    canFollow, canFollowFox,
     onHitCallback(ch, tag, target) {
       if(ch.charId==='jiraiya' && tag==='仙自普攻标记' && valid(target)){
         ch.kitState.markSlot=target.slot;
