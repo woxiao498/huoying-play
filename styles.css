@@ -1514,7 +1514,7 @@ body.force-landscape #netExit {
   #netStatus { padding:5px 8px; font-size:12px; }
 }
 #netDialog button:disabled {opacity:.65}
-.netplay :is([data-mode-btn],#selectAiDiffWrap,#btnPause,#btnResultSelect) {display:none!important}
+.netplay :is([data-mode-btn],#selectAiDiffWrap,#btnPause) {display:none!important}
 .netplay .select-col[inert] {opacity:.65}
 .netplay .select-col:not([inert]) {border-color:#f5bd45}
 
@@ -1544,3 +1544,29 @@ body.mobile-compact #battleHud:has(#trainingDock:not(.hidden)) #kitHint {bottom:
 body.mobile-compact #labPanel {left:56%; width: min(270px,118%); padding:5px; bottom:calc(100% + 24px)}
 body.mobile-compact #labPanel b,body.mobile-compact #labReadout {font-size:11px}
 body.mobile-compact #labPanel .dock-btn {padding:5px 6px}
+
+/* Local arena and practice sheet */
+#arenaPanel:not([hidden]){position:absolute;inset:6% 16%;z-index:12000;background:linear-gradient(145deg,#191722,#080b13 70%);border:1px solid #b89356;box-shadow:0 0 0 120vmax #04060bc9;display:flex;flex-direction:column;color:#efe2cb;pointer-events:auto;padding:2%;font-size:clamp(12px,1.5cqw,18px);text-align:left}
+#arenaPanel header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #83613f;color:#ffd084}
+#arenaPanel button,#arenaPanel input{background:#24191b;color:#ffdfab;border:1px solid #997244;padding:.5em .8em;margin:.2em;border-radius:4px;font:inherit}
+#arenaPanel button:hover,#arenaPanel button:focus-visible,#arenaClose{background:#852521!important;color:white}
+#arenaContent{overflow:auto;touch-action:pan-y;overscroll-behavior:contain;padding:.5em 0;user-select:text}
+#arenaContent p{margin:.65em .2em .25em;line-height:1.5;white-space:pre-line}
+#drillTip:not([hidden]){position:absolute;top:23%;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:clamp(10px,1.6cqw,18px);background:#080b13d9;padding:.3em .6em;color:#ffe39a;pointer-events:none}
+#netStats{pointer-events:auto;cursor:pointer}
+body.mobile-compact #arenaPanel{inset:4% 8%}
+body.mobile-compact #labPanel div{gap:2px;justify-content:space-between}
+body.mobile-compact #labPanel div .dock-btn{padding:4px;font-size:10px}
+
+.arenaPreview{height:clamp(55px,14cqw,144px);border:1px solid #816339;background-size:cover;max-width:420px}
+#selectScreen #arenaOpen{padding-inline:.65em;color:#ffd380;white-space:nowrap}
+#selectScreen .select-top>div:first-child{display:flex;align-items:center;gap:.3cqw}
+#resultOverlay:not(.hidden) .modal-card{overflow:auto;max-height:94%;touch-action:pan-y}
+
+body.arenaLeft #virtualJoystick{left:auto;right:5%}
+.skill-wheel{scale:var(--arena-scale,1);transform-origin:right bottom}
+body.arenaLeft .skill-wheel{right:auto;left:2%;transform-origin:left bottom}
+body.arenaLeft .skill-wheel{scale:calc(-1 * var(--arena-scale,1)) var(--arena-scale,1);transform-origin:center bottom}
+body.arenaLeft.mobile-compact .skill-wheel{left:calc(2% - 32px)}
+body.arenaLeft .wheel-btn{scale:-1 1}
+body.arenaLeft.mobile-compact .training-dock{left:56%}

@@ -484,7 +484,7 @@ class HitboxEntity {
     this.dmg = spec.dmg ?? 100;
     this.power = spec.power ?? 0; // 攻击强度
     this.orbType = spec.orbType || '普攻';
-    this.extraBonus = resolveExtraDamageBonus(this.owner, this.orbType);
+    this.extraBonus = resolveExtraDamageBonus(this.owner, this.orbType)+(this.owner.sharkBoost>0?.15:0);
     this.label = spec.label || '';
 
     // 4-state reaction table
@@ -605,6 +605,11 @@ class HitboxEntity {
         continue;
       }
 
+      if(world.contacts){
+        if(this.kind==='grab'&&(this.grabEff==='暂无'||!this.grabEff||(enemy.hitState==='躺地'&&!this.canGrabGround)))continue;
+        world.contacts.push({box:this,target:enemy,life:enemy.lifeEpoch});
+        continue;
+      }
       if (this.kind === 'grab') {
         this._resolveGrabBox(enemy, world);
       } else {
@@ -682,6 +687,7 @@ class HitboxEntity {
     );
     this._traceContact(enemy, world, result.kind, result.hpDelta);
     if (!result.accepted) return false;
+    world.reviewHit?.(this,result);
     if (result.credit) this._awardUltOrb();
     if (applySelfHitstop && this.selfHitstop > 0) {
       this.owner.applySelfHitstop(this.selfHitstop);
@@ -705,7 +711,7 @@ class HitboxEntity {
       this.hitTargets.add(enemy);
       return false;
     }
-    if (this.hitCallback && this.hitCallback !== '暂无') {
+    if (!this.owner.isDead && this.hitCallback && this.hitCallback !== '暂无') {
       if (this.hitCallback === '清除霸体') {
         enemy.endSuperArmor();
         world.showSubtitle('霸体已驱散！', 1.2);
@@ -720,7 +726,7 @@ class HitboxEntity {
 
   _traceContact(enemy, world, kind, hpDelta = 0, reason = null) {
     world.traceHit?.({
-      step:world.stepIndex, owner:this.owner.slot, target:enemy.slot, label:this.label,
+      step:world.stepIndex, serial:this.serial,sourceId:this.sourceId,sourcePlay:this.sourcePlay,sourceEvent:this.sourceEvent,source:this.ownerVfx?.animName,life:enemy.lifeEpoch,ownerLife:this.owner.lifeEpoch, owner:this.owner.slot, target:enemy.slot, label:this.label,
       box:this.kind, kind, reason, hpDelta, hpBefore:enemy.hp-hpDelta, hp:enemy.hp, state:enemy.hitState,
       anim:this.owner.currentAnim, time:this.owner.animTime, facing:this.owner.facing,
       area:[this.x,this.y,this.w,this.h,this.airMin,this.airMax],
@@ -1036,7 +1042,49 @@ function spawnItemHit(world, fx, type, width, damage, lift, { duration = 0.13, i
   });
 }
 
+// B event times are imported from the supplied normal-mode clips.
+// Geometry, strength, buff duration and trajectory are web adaptations.
+function castArenaItem(ch,w,key,type){
+  const meta=w.arenaItems[key],dir=ch.facing;
+  ch.setCooldown(type,meta.cd);
+  w.showSubtitle(type+' · '+key,1);
+  const arrows=key==='豪火矢',wind=key==='风杀阵',shark=key==='鲨鱼';
+  if(shark)ch.sharkBoost=6;
+  for(const lane of arrows?[-1,0,1]:[0]){
+    const x=ch.baseX+dir*(arrows?2+ch.inputDir.x*dir:1.4);
+    const y=clamp(ch.baseY+(arrows?ch.inputDir.y*1.1+lane*.7:0),WORLD.MAP_Y_MIN,WORLD.MAP_Y_MAX);
+    w.spawnEffect({owner:ch,x,y,facing:dir,animName:key,timeline:meta.timeline,
+      state:{frames:meta.frames,hit:false},
+      onUpdate(f,dt){
+        const speed=wind?4:arrows&&f.animTime>=.5?13:shark&&f.animTime>=.3?10:0;
+        f.x+=dt*f.facing*speed;
+        if(Math.abs(f.x)>WORLD.MAP_X_MAX+1){
+          if(shark||wind)f.x=clamp(f.x,WORLD.MAP_X_MIN,WORLD.MAP_X_MAX);
+          else f.alive=false;
+        }
+      },
+      onHitCallback(tag,owner,target){this.state.hit=true},
+      onEvent(f,anim,n,world){
+        if(arrows&&n!==1)return;
+        if(shark){
+          if(n===3&&!f.state.hit)f.facing*=-1;
+          if(!(n===1||n===3&&!f.state.hit))return;
+        }
+        if(key==='蛤蟆仙人'&&n!==1)return;
+        const launch={eff:wind&&n<3?'僵直':'击飞',param:wind&&n<3?.18:7,anim:wind&&n<3?'地面受击1':'空中受击1'};
+        world.spawnAttackBox({owner:f.owner,ownerVfx:f,x:f.x,y:f.y,followType:'跟随底座',
+          w:wind?5:arrows?2.5:shark?3.6:12,h:arrows?1.4:3,airRange:[0,7],duration:wind?.14:arrows?.66:shark?.52:.26,
+          dmg:wind?90:arrows?120:shark?380:360,power:1,orbType:type,label:key,
+          vsAir:launch,vsStand:launch,vsGround:launch,hitstop:.04,hitVfxType:'属性',
+          pullEff:wind?'水平吸附':'暂无',pullTime:.2,pullSpd:12,kbPower:1,
+          hitCallback:shark?'咬中':key==='蛤蟆仙人'&&f.owner.charId==='jiraiya'?'清除霸体':'暂无'});
+      }
+    });
+  }
+  return true;
+}
 function castScrollEffect(ch, scrollKey, world) {
+  if(world.arenaItems?.[scrollKey])return castArenaItem(ch,world,scrollKey,'秘卷');
   const dir = ch.facing;
 
   if (scrollKey === '查克拉') {
@@ -1324,6 +1372,7 @@ function castSummonEffect(ch, summonKey, world) {
     scale: 1.0,
   });
 
+  if(world.arenaItems?.[summonKey])return castArenaItem(ch,world,summonKey,'通灵');
   if (summonKey === '蛞蝓') {
     ch.setCooldown('通灵', 35);
     world.playSfx('assets/audio/slug.ogg');
@@ -1709,6 +1758,7 @@ class CharacterEntity {
 
     // Damage / Defense / Crit
     this.dmgBonus = 0.0;
+    this.sharkBoost=0;
     this.atkBonus = 0.0;
     this.s1Bonus = 0.0;
     this.s2Bonus = 0.0;
@@ -1939,6 +1989,7 @@ class CharacterEntity {
       }
     }
 
+    if(this.sharkBoost>0&&!this.isFrozen)this.sharkBoost=Math.max(0,this.sharkBoost-dt);
     // Smooth white HP trail
     if (this.hpTrail > this.hp) {
       this.hpTrail = Math.max(this.hp, this.hpTrail - this.maxHp * 0.45 * dt);
@@ -3205,6 +3256,7 @@ class CharacterEntity {
   }
 
   useScroll(world) {
+    if (['豪火矢','风杀阵'].includes(this.scrollKey)&&!world.arenaItems?.[this.scrollKey])return false;
     if (this.scrollKey === '查克拉' && this.ultPoints >= this.maxUltPoints) return false;
     if (this.kit?.useScroll) {
       const handled = this.kit.useScroll(this, world);
@@ -3236,6 +3288,7 @@ class CharacterEntity {
       return false;
     }
     const castKey = this.summonQueue[this.summonUsedCount] || this.summonKey;
+    if (['鲨鱼','蛤蟆仙人'].includes(castKey)&&!world.arenaItems?.[castKey])return false;
     if (castKey === '蛞蝓' && (this.hp >= this.maxHp || this.hp <= 0)) return false;
     this.summonUsedCount += 1;
     this.summonUsesLeft = Math.max(0, this.summonUsesMax - this.summonUsedCount);
@@ -3313,6 +3366,7 @@ class BattleWorld {
 
     this.characters = [];
     this.hitboxes = [];
+    this.boxSerial=0;
     this.effects = [];
     this.pureVfx = [];
     this.damageTexts = [];
@@ -3458,6 +3512,10 @@ class BattleWorld {
   spawnAttackBox(spec) {
     const finalSpec = this._applyRankedSkillSweep(spec);
     const box = new HitboxEntity({ ...finalSpec, kind: 'attack' });
+    box.serial=++this.boxSerial;
+    box.sourceId=spec.ownerVfx?.sourceId??spec.owner.reviewId;
+    box.sourcePlay=spec.owner.playId;
+    box.sourceEvent=spec.owner.firedEventIdx-1;
     this.hitboxes.push(box);
     return box;
   }
@@ -3465,12 +3523,17 @@ class BattleWorld {
   spawnGrabBox(spec) {
     const finalSpec = this._applyRankedSkillSweep(spec);
     const box = new HitboxEntity({ ...finalSpec, kind: 'grab' });
+    box.serial=++this.boxSerial;
+    box.sourceId=spec.ownerVfx?.sourceId??spec.owner.reviewId;
+    box.sourcePlay=spec.owner.playId;
+    box.sourceEvent=spec.owner.firedEventIdx-1;
     this.hitboxes.push(box);
     return box;
   }
 
   spawnEffect(opts) {
     const fx = new EffectEntity(opts);
+    fx.sourceId=opts.owner?.reviewId;
     this.effects.push(fx);
     return fx;
   }
@@ -3690,7 +3753,8 @@ class BattleWorld {
 
   onCharacterDeath(ch) {
     ch.kit?.onOwnerDeath?.(ch,this);
-    if (this.onDeathCb) this.onDeathCb(ch);
+    if(this.pendingDeaths)this.pendingDeaths.push(ch);
+    else if (this.onDeathCb) this.onDeathCb(ch);
   }
 
   castScroll(ch, scrollKey) {
@@ -3811,8 +3875,39 @@ class BattleWorld {
     this.effects = this.effects.filter((fx) => fx.alive);
 
     // 6. Update hitboxes (Attack_Update)
-    for (const hb of this.hitboxes) {
-      if (hb.alive) hb.update(dt, this);
+    // Sample both fighters before applying any hit reaction. A callback can
+    // spawn another wave, but cannot revoke a strike already in flight.
+    if(this.hitboxes.length){
+      this.pendingDeaths=[];
+      let cursor=0;
+      for(let wave=0;cursor<this.hitboxes.length&&wave<16;wave++){
+        const end=this.hitboxes.length;
+        this.contacts=[];
+        for(;cursor<end;cursor++){
+          const h=this.hitboxes[cursor];
+          if(h.alive)h.update(dt,this);
+        }
+        const batch=this.contacts.sort((a,b)=>a.box.serial-b.box.serial);
+        this.contacts=null;
+        const power=h=>h.orbType==='奥义'?2:h.kind==='grab'?1:0;
+        const priority=new Map();
+        for(const {box,target} of batch)priority.set(target,Math.max(priority.get(target)||0,power(box)));
+        for(const {box,target,life} of batch){
+          if(target.lifeEpoch!==life||target.isDead||box.hitTargets.has(target))continue;
+          const incoming=priority.get(box.owner)||0;
+          if((incoming===1&&box.kind==='grab'&&power(box)===1)||
+             (incoming>power(box)&&!box.ownerVfx)){
+            box.hitTargets.add(target);
+            box._traceContact(target,this,'rejected',0,incoming===2?'ultimate-priority':'grab-clash');
+            continue;
+          }
+          if(box.kind==='grab')box._resolveGrabBox(target,this);
+          else box._resolveAttackBox(target,this);
+        }
+      }
+      const deaths=this.pendingDeaths;
+      this.pendingDeaths=null;
+      for(const dead of deaths)this.onDeathCb?.(dead);
     }
     this.hitboxes = this.hitboxes.filter((hb) => hb.alive);
 
@@ -4146,13 +4241,21 @@ class AIController {
     }
   }
 
+  _subEstimate(target) {
+    return this.cfg.level>=4 ? target.cd.sub : Math.floor(this._seenSubTime||0);
+  }
+
   _updateReactiveTimers(ch, target, dt, world) {
-    // Detect player just used substitution (exact sub CD jump)
-    if (target.cd.sub > this._prevTargetSubCd + 2.0) {
-      this._targetJustSubbedTimer = 1.35;
-      this._postSubRecatchArmed = true;
+    // Lower difficulties observe a substitution, then estimate remaining whole seconds.
+    if(this._watched!==target||this._watchedLife!==target.lifeEpoch){
+      this._watched=target;this._watchedLife=target.lifeEpoch;
+      this._seenSubs=target.stats.subsUsed;this._seenSubTime=0;
     }
-    this._prevTargetSubCd = target.cd.sub;
+    if(target.stats.subsUsed>this._seenSubs){
+      this._seenSubTime=target.subCooldownMax;
+      this._targetJustSubbedTimer=1.35;this._postSubRecatchArmed=true;
+    }else this._seenSubTime=Math.max(0,this._seenSubTime-dt);
+    this._seenSubs=target.stats.subsUsed;
 
     // Detect exact frame when opponent invulnerability ends (post-sub or red-protection wakeup!)
     const curInvuln = Boolean(target.isInvuln);
@@ -4450,7 +4553,7 @@ class AIController {
     if (dx > 15.5 || dy > 2.3) return false;
 
     const uProf = this._getUltProfile(ch);
-    const playerHasNoSubForUlt = target.ultPoints < 1 || target.cd.sub >= uProf.minSafeSubCd;
+    const playerHasNoSubForUlt = target.ultPoints < 1 || this._subEstimate(target) >= uProf.minSafeSubCd;
     if (!playerHasNoSubForUlt) return false;
 
     // Condition A: Precise Kill (斩杀)
@@ -4462,7 +4565,7 @@ class AIController {
     // Condition C: Post-Ult Follow-up — ONLY allowed for characters whose Ult actually connects into follow-ups!
     if (!uProf.canFollowUp) return false;
 
-    const playerNoSubAfterUlt = target.ultPoints < 1 || target.cd.sub >= uProf.followUpSafeSubCd;
+    const playerNoSubAfterUlt = target.ultPoints < 1 || this._subEstimate(target) >= uProf.followUpSafeSubCd;
     if (!playerNoSubAfterUlt) return false;
 
     const prof = this._getProfile(ch);
@@ -4487,7 +4590,7 @@ class AIController {
       r={life:ch.lifeEpoch,wait:0,next:0,time:0};
       this.routes.set(ch,r);
     }
-    if(ch.hitState!=='无'||target.isDead){
+    if(ch.hitState!=='无'||target.isDead||r.keys&&(target.stats.subsUsed!==r.subs||target.attackState==='替身')){
       r.keys=null;r.wait=0;return false;
     }
     if(!r.keys){
@@ -4504,13 +4607,26 @@ class AIController {
         madara:[[0,Q],[8,U]],kurama:[[0,I],[23,Q]],jiraiya:[[0,A,165]],
         lee:[[[0,U],[33,U],[72,U]],[[0,Q],[18,Q],[32,I],[37,A]],[[0,I],[7,A]],[[0,Q],[18,Q],[42,Q]]][(r.turn||0)%4]
       };
-      const keys=choices[ch.charId];
+      const alt={
+        white_mask:[[0,U]],edo_tobirama:[[0,U,100]],taka_sasuke:[[0,I],[60,I],[160,I]],
+        jf_naruto:[[0,U],[25,U],[50,U]],minato:[[0,U],[250,Q]],pain:[[0,I,90]],
+        madara:[[0,U],[125,I]],kurama:[[0,I],[23,U]],jiraiya:[[0,A,170],[225,I]]
+      };
+      const keys=(r.turn%2&&alt[ch.charId])||choices[ch.charId];
       r.next=110+Math.round(this.cfg.thinkInterval*600);
       if(!keys || (ch.charId==='madara' && (ch.ultPoints<2||s.boost))
         ||keys.some(([,k])=>k===U?ch.cd.s1>0:k===I?ch.cd.s2>0:k===Q && s.lee?.cd3>0))return false;
-      r.keys=keys;r.time=0;r.turn=(r.turn||0)+1;
+      r.subs=target.stats.subsUsed;r.hits=ch.stats.hitsLanded;r.keys=keys;r.time=0;r.turn=(r.turn||0)+1;
     }
     if(world.battleTimeStop)return true;
+    if(r.time>0&&r.keys.some(([at])=>at===r.time)){
+      const missed=ch.stats.hitsLanded===r.hits;
+      // Recall and the jumping Rasengan are legal before a hit. Only the teleport needs a mark.
+      const needsHit=ch.charId==='white_mask'||ch.charId==='minato'&&r.time===250||ch.charId==='lee'&&r.time>=33;
+      if(dy>2.8||target.isInvuln||needsHit&&missed||dx>9&&missed){
+        r.keys=null;return false;
+      }
+    }
     out.held={};
     for(const [at,key,length=3] of r.keys){
       if(at===r.time){
@@ -4550,16 +4666,24 @@ class AIController {
     this._updateReactiveTimers(ch, target, dt, world);
     ch.aiFaceLockTarget = this.cfg.faceLock ? target : null;
 
-    // Real-time exact coordinates + exact player sub-CD visibility (默认透视玩家替身时间!)
+    // Positions are current. Only the highest tier sees the exact timer.
     const dxRaw = target.baseX - ch.baseX;
     const dyRaw = target.baseY - ch.baseY;
     const dx = Math.abs(dxRaw);
     const dy = Math.abs(dyRaw);
+    if(ch.attackState==='无'&&ch.hitState==='无'&&!ch.isFrozen&&dy<1.1&&!target.isInvuln&&dx<6){
+      if(['风杀阵','豪火矢'].includes(ch.scrollKey)&&ch.cd.scroll<=0&&this._canEmitAction(ch,'scroll')){
+        out.justPressed.scroll=true;return out;
+      }
+      if(['蛤蟆仙人','鲨鱼'].includes(ch.summonKey)&&this._isSummonReady(ch)&&this._canEmitAction(ch,'summon')){
+        out.justPressed.summon=true;return out;
+      }
+    }
     if(this._route(ch,target,dx,dy,world,out))return out;
 
     const hasOpener = target.hitState !== '无' && target.hitState !== '死亡';
-    const oppSubReady = target.ultPoints >= 1 && target.cd.sub <= 0.15;
-    const oppSubSoon = target.ultPoints >= 1 && target.cd.sub > 0.15 && target.cd.sub <= 2.4;
+    const oppSubReady = target.ultPoints >= 1 && this._subEstimate(target) <= 0.15;
+    const oppSubSoon = target.ultPoints >= 1 && this._subEstimate(target) > 0.15 && this._subEstimate(target) <= 2.4;
     const oppHasSubOrSoon = oppSubReady || oppSubSoon;
     const aiSubOnCd = ch.cd.sub > 1.2;
     const mapCenterX = (WORLD.MAP_X_MIN + WORLD.MAP_X_MAX) * 0.5;
@@ -4616,7 +4740,7 @@ class AIController {
         const stalledEnough = this._inHitstunTime >= this._subStallTarget;
         const yellowProtReached = ch.airProtLevel >= 2 && this._inHitstunTime >= 0.72;
         const punishSkillBurst = committedHighBurst && this._inHitstunTime >= 0.50;
-        const beatPlayerSubReturn = target.cd.sub > 0.2 && target.cd.sub <= 1.8 && this._inHitstunTime >= 0.42;
+        const beatPlayerSubReturn = this._subEstimate(target) > 0.2 && this._subEstimate(target) <= 1.8 && this._inHitstunTime >= 0.42;
 
         shouldSubNow = lowHpEmergency || stalledEnough || yellowProtReached || punishSkillBurst || beatPlayerSubReturn;
       }
@@ -4898,7 +5022,7 @@ class AIController {
           hasOpener &&
           !oppRedProt &&
           ch.ultPoints >= ch.ultUnlockPoints &&
-          (target.ultPoints < 1 || target.cd.sub >= uProf.minSafeSubCd + 1.2) &&
+          (target.ultPoints < 1 || this._subEstimate(target) >= uProf.minSafeSubCd + 1.2) &&
           target.hp > uProf.killHp &&
           target.hp <= 4800 &&
           !hasActiveFieldLock &&
@@ -8553,6 +8677,7 @@ class AssetManager {
     // Scrolls & Summons
     for (const item of [...(rosterData.scrolls || []), ...(rosterData.summons || [])]) {
       if (item.icon) imgSet.add(item.icon);
+      for(const frame of item.frames||[])imgSet.add(frame);
       if (item.sfx) audioSet.add(item.sfx);
       if (item.hitSfx) audioSet.add(item.hitSfx);
     }
@@ -9256,6 +9381,17 @@ class GameRenderer {
     const botFloor = this.worldToScreen(0, WORLD.MAP_Y_MIN - 1.5, cam).sy;
 
     const scene = this.assets.getImage(stage.layers.scene);
+    if(scene&&stage.rects){
+      const line=clamp(topFloor,H*.32,H*.78);
+      const layer=(i,top,bottom,shift)=>{
+        const [x,y,w,h]=stage.rects[i],width=W*1.24;
+        ctx.drawImage(scene,x,scene.height-y-h,w,h,clamp((W-width)/2-cam.x*ppuScreen*shift,W-width,0),top,width,bottom-top);
+      };
+      ctx.fillStyle=stage.id==='snow'?'#b3c9da':'#454961';ctx.fillRect(0,0,W,H);
+      if(stage.id==='snow'){layer(1,0,line*.92,.18);layer(0,line*.24,H,.52)}
+      else {layer(3,0,line,.08);layer(2,line*.4,line*.67,.16);layer(1,line*.34,line+H*.08,.32);layer(0,line-H*.045,H,.55)}
+      return;
+    }
     if (scene) {
       const width = Math.max(W * 1.2, H * scene.width / scene.height);
       const left = clamp((W - width) / 2 - cam.x * ppuScreen * .55, W - width, 0);
@@ -9543,6 +9679,21 @@ class GameRenderer {
     const ctx = this.ctx;
     const pos = this.worldToScreen(fx.x, fx.y + fx.zOffset, cam);
 
+    if(fx.state?.frames){
+      const frames=fx.state.frames,img=this.assets.getImage(frames[Math.min(frames.length-1,Math.floor(fx.animTime/fx.duration*frames.length))]);
+      if(img){
+        const width=ppuScreen*({'豪火矢':2,'鲨鱼':4,'风杀阵':4,'蛤蟆仙人':4}[fx.animName]||3);
+        const height=width*img.height/img.width;
+        ctx.save();ctx.translate(pos.sx,pos.sy);ctx.scale(fx.facing,1);
+        ctx.drawImage(img,-width/2,-height,width,height);
+        if(fx.animName==='蛤蟆仙人'&&fx.animTime>.85){
+          ctx.strokeStyle='#ffdfa199';ctx.lineWidth=2;
+          for(let i=1;i<=3;i++){ctx.beginPath();ctx.ellipse(0,-height*.6,width*(fx.animTime-.8)*i,height*.6,0,0,Math.PI*2);ctx.stroke()}
+        }
+        ctx.restore();
+      }
+      return;
+    }
     if (fx.state?.controllerOnly) return;
     if (fx.spriteAnimKey === 'slug' && fx.animTime < 0.2) return; // SpriteRenderer enable key
     const sprite = fx.state?.itemSprite;
@@ -10723,7 +10874,7 @@ function battleDigest(game) {
   // Only stable values, never serialize owners, callbacks or the effect graph.
   const skillHash=p=>{
     const s=p.kitState||{}, a=s.action, clone=s.clone;
-    const raw=JSON.stringify([p.playId,p.animCycle,p.stats?.actualDamage,p.stats?.damagingHits,p.stats?.hitsLanded,p.lifeEpoch,p.meterUnits,p.energy,a?.victim,a?.riding,a?.combo,a?.goldGround,s.chain?.stage,s.chain?.queued,s.chain?.hit,s.chain?.fx.x,s.chain?.fx.y,s.chain?.fx.animTime,a?.gripped,s.susanoArmor,s.fireX,s.fireY,s.fireWidth,clone?.y,p.firedEventIdx,p.followGrabOwner?.slot,p.grabTimer,
+    const raw=JSON.stringify([p.playId,p.animCycle,p.sharkBoost,p.stats?.actualDamage,p.stats?.damagingHits,p.stats?.hitsLanded,p.lifeEpoch,p.meterUnits,p.energy,a?.victim,a?.riding,a?.combo,a?.goldGround,s.chain?.stage,s.chain?.queued,s.chain?.hit,s.chain?.fx.x,s.chain?.fx.y,s.chain?.fx.animTime,a?.gripped,s.susanoArmor,s.fireX,s.fireY,s.fireWidth,clone?.y,p.firedEventIdx,p.followGrabOwner?.slot,p.grabTimer,
       p.s1Stage2Timer,p.s2Stage2Timer,p.stats?.subsUsed,p.isInvuln,p.isSuperArmor,p.cancel,
       s.foxSlot,s.foxSubs,s.foxEpoch,s.markTimer,s.markedEnemy?.slot,s.ballTargetX,s.ballTargetY,
       s.currentClone?.animTime,s.comboClone?.state?.canSwap,s.comboClone?.animTime,
@@ -10749,7 +10900,7 @@ function battleDigest(game) {
     add(quant(h.x));add(quant(h.y));add(h.dmg);add(h.alive);
     for(const target of h.hitTargets||[])tag(target.slot);
   }
-  return JSON.stringify([m.round,m.p1Idx,m.p2Idx,m.matchOver,m.pendingWinnerSlot,
+  return JSON.stringify([m.round,m.p1Idx,m.p2Idx,m.matchOver,m.pendingWinnerSlot,m.result?.reason,
     quant(w.roundTimer),w.isFighting,w.rng.state(),w.hitboxes.length,w.effects.length,hash>>>0,
     fighter(game.p1),fighter(game.p2),quant(m.roundEndingTimer||0),
     w.ultFinisher ? [quant(w.ultFinisher.elapsed),quant(w.ultFinisher.duration),!!w.ultFinisher.done] : null]);
@@ -10787,7 +10938,7 @@ const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
-const DUEL_RULES = 'combat13-actions1';
+const DUEL_RULES = 'arena14-1';
 class OnlineDuel {
   constructor(game) {
     this.game = game;
@@ -11056,6 +11207,7 @@ class OnlineDuel {
     this.lan = false;
     this.dialog.classList?.remove('lan-pairing');
     $('netInvite').hidden=true;
+    $('btnResultSelect').disabled=false;
     $('btnResultRematch').disabled=false;
     $('btnResultRematch').textContent='再来一局';
     this.peer = this.conn = null;
@@ -11321,6 +11473,8 @@ class OnlineDuel {
   select(mode) {
     if (!['1v1_pvp','3v3_pvp'].includes(mode)) throw Error();
     this.connected = true;
+    this.game.arena?.resetSeries();
+    $('btnResultSelect').disabled=false;
     this.status('已连接');
     this.game.input.remoteP2 = true;
     this.dialog.close();
@@ -11350,11 +11504,24 @@ class OnlineDuel {
     return [squad, squad.map(id => this.game.scrollFor(side,id)), s[side+'SummonQueue']];
   }
   matchKey() {
-    return JSON.stringify([DUEL_RULES,this.game.mode,this.game.stageId,this.lineup('p1'),this.lineup('p2')]);
+    return JSON.stringify([DUEL_RULES,this.game.mode,this.game.stageId,this.game.arena?.best||1,this.lineup('p1'),this.lineup('p2')]);
   }
   share() {
     const [squad,scrolls,summons] = this.lineup(this.guest ? 'p2' : 'p1');
-    this.conn.send(['pick',squad,scrolls[0],summons,scrolls,[DUEL_RULES,this.game.stageId]]);
+    this.conn.send(['pick',squad,scrolls[0],summons,scrolls,[DUEL_RULES,this.game.stageId,this.game.arena?.best||1]]);
+    this.label();
+  }
+  withdraw(){
+    if(!this.conn?.open||this.game.screen!=='select')return;
+    this.conn.send(['ready','withdraw',this.roomRevision]);
+    this.unlockSelection();
+  }
+  unlockSelection(){
+    this.locked=this.otherReady=false;this.loadedKey=null;
+    this.cols[this.guest?1:0].inert=false;
+    $('btnStartDuel').disabled=false;
+    $('btnStartDuel').textContent='准备就绪';
+    $('stagePick').disabled=this.guest;
     this.label();
   }
   ready() {
@@ -11390,6 +11557,7 @@ class OnlineDuel {
     this.matchGen = (this.matchGen || 0) + 1;
     this.highestSeen=0;
     this.lastReliableReq=null;
+    this.redraft=this.remoteDraft=this.pendingDraft=false;
     this.peerEnded=false;
     this.pendingAgain=null;
     this.frame = this.enqueuedFrame = this.seq = this.ack = this.previous = 0;
@@ -11409,29 +11577,47 @@ class OnlineDuel {
     this.lastPair = this.enqueuedPair = null;
     this.hadP2p = this.p2pActive;
     this.wantsAgain = this.otherAgain = false;
+    $('btnResultSelect').disabled=false;
     $('btnResultRematch').disabled = false;
     $('btnResultRematch').textContent = '再来一局';
+    this.game.arena?.close();
     this.game.startMatch();
   }
-  rematch() {
-    if (!this.conn?.open || this.recovering || !this.game.match.matchOver) return;
+  rematch(draft=false) {
+    if (!this.conn?.open || this.recovering || this.wantsAgain || !this.game.match.matchOver) return;
     this.wantsAgain = true;
+    this.redraft=!!draft;
+    $('btnResultSelect').disabled=true;
     $('btnResultRematch').disabled = true;
     $('btnResultRematch').textContent = '等待好友确认';
     this.sendEndState();
     this.tryAgain();
   }
+  scoreKey(){
+    const a=this.game.arena;
+    return a&&a.best>1?JSON.stringify([a.best,a.history.length,a.wins,a.draws,this.game.stageId]):null;
+  }
   sendEndState() {
     if (!this.game.match.matchOver || !this.conn?.open || this.recovering) return;
-    if (this.guest) this.conn.send(['again',this.matchGen,this.frame,'ended']);
-    if (this.wantsAgain) this.conn.send(['again',this.matchGen,this.frame,'want']);
+    if (this.guest) this.conn.send(['again',this.matchGen,this.frame,'ended',this.scoreKey()]);
+    if (this.wantsAgain) this.conn.send(['again',this.matchGen,this.frame,'want',this.scoreKey(),this.redraft]);
   }
   tryAgain() {
     if (!this.guest && this.game.match.matchOver && this.peerEnded && this.wantsAgain &&
         this.otherAgain && this.conn?.open && !this.recovering) {
-      this.conn.send(['restart',this.matchGen,this.frame]);
-      this.start();
+      const draft=this.redraft||this.remoteDraft;
+      this.conn.send(['restart',this.matchGen,this.frame,this.scoreKey(),draft]);
+      this.nextDuel(draft);
     }
+  }
+  nextDuel(draft){
+    if(!draft)return this.start();
+    this.peerPick=null;
+    this.roomRevision=this.guest?null:this.matchGen+1;
+    this.peerEnded=this.otherAgain=this.wantsAgain=false;
+    this.game.goSelect(this.game.mode);
+    this.unlockSelection();
+    this.share();
   }
   _requestMissingFrames() {
     const now = performance.now();
@@ -11510,7 +11696,10 @@ class OnlineDuel {
       return false;
     }
     if (g.match.matchOver) {
-      if (this.pendingAgain===this.frame) this.otherAgain=true;
+      if (this.pendingAgain===this.frame){
+        if(this.scoreKey()&&this.pendingScore!==this.scoreKey())return this.fail('系列赛比分不同，请重新建房。');
+        this.remoteDraft=this.pendingDraft;this.otherAgain=true;
+      }
       if (this.otherAgain) $('btnResultRematch').textContent='好友邀你再战';
       this.sendEndState();
     }
@@ -11588,6 +11777,7 @@ class OnlineDuel {
     if (op==='pong' && Number.isFinite(a)) {
       if (a === 0) return;
       const rtt = Math.max(0, Math.round(performance.now()-a));
+      this.lastRtt=rtt;
       const tag = this.lan?'局域网':(fromP2p || b === 'p2p') ? 'P2P直连' : '中继';
       this.status((this.guest?'2P':'1P')+' · '+tag+' · '+rtt+' ms',rtt>120);
       return;
@@ -11600,7 +11790,11 @@ class OnlineDuel {
         if (!valid(a,r.characters,'id') || !valid(c,r.summons,'key')) throw Error();
         if (!Array.isArray(e) || e[0] !== DUEL_RULES) return this.fail('对战版本不同，请双方刷新后重新建房。');
         if (!r.stages.some(stage => stage.id === e[1])) return this.fail('地图版本不同，请刷新后重试。');
-        if (this.guest) g.stageId = e[1];
+        this.peerRules=e[0];
+        if (this.guest){
+          g.stageId=e[1];
+          if(g.arena&&[1,3,5].includes(e[2]))g.arena.best=e[2];
+        }
         const keys = d;
         if (!Array.isArray(keys) || keys.length !== a.length ||
             keys[0] !== b || !keys.every((key,i) => g.canEquipScroll(a[i],key))) throw Error();
@@ -11610,6 +11804,7 @@ class OnlineDuel {
         g.ui._renderSelectScreen(g);
         this.label();
       }
+      if(op==='ready'&&a==='withdraw'){this.unlockSelection();return}
       if (op === 'ready' && a === 'loaded') {
         if (this.guest || !this.locked || !this.otherReady || b !== this.roomRevision || typeof c !== 'string') return;
         this.loadedKey = c;
@@ -11631,22 +11826,26 @@ class OnlineDuel {
       }
       return;
     }
-    if (op==='again') {
+    if (op==='again'&&g.screen!=='select') {
       if (a!==this.matchGen || !Number.isSafeInteger(b) || b<1) return;
       if (!g.match.matchOver) {
-        if (this.guest && c==='want' && b===this.highestSeen) this.pendingAgain=b;
+        if (this.guest && c==='want' && b===this.highestSeen) {this.pendingAgain=b;this.pendingScore=d;this.pendingDraft=e===true}
         return;
       }
       if (b!==this.frame) return;
+      if(this.scoreKey()&&d!==this.scoreKey())return this.fail('系列赛比分不同，请重新建房。');
       if (!this.guest && c==='ended') this.peerEnded=true;
       else if (c==='want') {
-        this.otherAgain=true;
-        if (!this.wantsAgain) $('btnResultRematch').textContent='好友邀你再战';
+        this.remoteDraft=e===true;this.otherAgain=true;
+        if (!this.wantsAgain) $('btnResultRematch').textContent=this.remoteDraft?'同意换阵':'好友邀你再战';
       } else return;
       return this.tryAgain();
     }
     if (op==='restart' && this.guest && a===this.matchGen && b===this.frame &&
-        g.match.matchOver && this.wantsAgain && this.otherAgain) return this.start();
+        g.match.matchOver && this.wantsAgain && this.otherAgain){
+      if(this.scoreKey()&&c!==this.scoreKey())return this.fail('系列赛比分不同，请重新建房。');
+      return this.nextDuel(d===true);
+    }
     if (op==='keys' && !this.guest && Number.isSafeInteger(a) && a>this.ack) {
       this._acceptKeys(a,b,c,d);
       return;
@@ -11933,7 +12132,7 @@ class UIManager {
     let idx=0, resume=false;
     const draw=()=>{
       const ch=chars[idx], [title,...lines]=game.rosterData.moves[ch.id];
-      $('moveName').textContent=ch.name;
+      $('moveName').textContent=ch.name;$('moveName').dataset.hero=ch.id;$('practicePick').hidden=!!game.online.connected;
       const line=(text,tag='p')=>{const el=document.createElement(tag);el.textContent=text;return el};
       const keys=side=>['attack','skill1','skill2','subSkill','ultimate'].map(k=>formatKeyCode(this.input.keybinds[side][k])).join(' / ');
       $('moveBody').replaceChildren(line(title,'h3'),...lines.map(x=>line(x)),
@@ -11957,12 +12156,17 @@ class UIManager {
       game._accum=0;resume=false;this.input.clearAll();book.classList.add('hidden');
     };
     window.addEventListener('keydown',e=>{
+      if(!$('arenaPanel').hidden){
+        if(e.code==='Escape'){e.stopImmediatePropagation();game.arena.close()}
+        return;
+      }
       if(book.classList.contains('hidden'))return;
       e.stopImmediatePropagation();if(e.code==='Escape')$('moveClose').click();
     },true);
   }
 
   showScreen(screen, game) {
+    if(!$('arenaPanel').hidden)game.arena?.close();
     $('moveBook').classList.add('hidden');
     this.loadTicket=null;
     $('labPanel').hidden=true;
@@ -12260,7 +12464,7 @@ class UIManager {
 
     // Result
     $('btnResultTitle')?.addEventListener('click', () => this.game.goTitle());
-    $('btnResultSelect')?.addEventListener('click', () => this.game.goSelect());
+    $('btnResultSelect')?.addEventListener('click', () => this.game.online.connected?this.game.online.rematch(true):this.game.goSelect());
     $('btnResultRematch')?.addEventListener('click', () => this.game.online.connected ? this.game.online.rematch() : this.restartOffline());
 
     // Settings tabs
@@ -12349,6 +12553,7 @@ class UIManager {
 
   // ==================== SELECT SCREEN RENDER ====================
   _renderSelectScreen(game) {
+    $('arenaOpen').textContent=game.arena?.best>1?game.arena.best+'局制':'擂台';
     const stages = this.rosterData.stages;
     const picker = document.getElementById('stagePick');
     const showMap = () => {
@@ -12640,6 +12845,11 @@ class UIManager {
     }
     if(s.lock>0 || local.isDead || (local.charId!=='lee'&&!available(local)))action='';
     const btn=$('wheelBtnExtra'), hint=$('kitHint');
+    if(!action&&!btn.classList.contains('hidden')){
+      for(const [id,key] of game.input.actionPointers)if(key==='subSkill'){
+        game.input.actionPointers.delete(id);game.input.releaseVirtual('p1','subSkill');
+      }
+    }
     btn.classList.toggle('hidden',!action);
     if(action && btn.textContent!==action)btn.textContent=action;
     if(action && btn.title!==action)btn.title=action;
@@ -12800,7 +13010,7 @@ class UIManager {
   // ==================== RESULT & SETTINGS ====================
   showResult(game, winnerSlot, winChar) {
     $('resultOverlay').classList.remove('hidden');
-    $('resultTitle').textContent = winnerSlot === 'p1' ? '1P 胜利！' : game.online.connected ? '2P 胜利！' : '2P / 人机 胜利！';
+    $('resultTitle').textContent = winnerSlot==='draw'?'平局 · '+game.match.result.reason:winnerSlot === 'p1' ? '1P 胜利！' : game.online.connected ? '2P 胜利！' : '2P / 人机 胜利！';
     $('resultMeta').textContent = `总耗时 ${game.match.matchDuration.toFixed(1)}s · 共 ${game.match.round} 回合`;
 
     const rBanner = $('resultRankedBanner');
@@ -13993,6 +14203,388 @@ const expansionKits = (() => {
 })();
 
 
+  /* ===== src/arena.js ===== */
+// Fixed-step training recipes. Timing is for this web build, not APK measurements.
+const drillKeys={J:'attack',U:'skill1',I:'skill2',O:'ultimate',Q:'subSkill',H:'combo',K:'scroll',L:'summon',R:'right'};
+const drills={
+ white_mask:[['二技抓中','I','抓取'],['神威奥义','I Q53 K122 O177','奥义'],['神威入场','I Q53','空间']],
+ edo_tobirama:[['分身连斩','U0/100','一技能3段长按'],['换位合击','I U9','组合技'],['苦无起手','I','二技能']],
+ taka_sasuke:[['一技滑攻','U J12','滑普攻'],['插刀接雷球','I I60 I160','雷球'],['组合快捷键','H','组合技']],
+ jf_naruto:[['分身三拳','U U25 U50','攻击3'],['换位追击','U J26/8 I92','二技能1段'],['分身召回','U Q25','子技能']],
+ minato:[['飞雷神标记','U','标记'],['高跳接空中丸','U0/25 I75/26','盖帽'],['换位','U Q250','换位']],
+ pain:[['长按吸抓','U0/275','一技能4段'],['四段抓取','J0/185','普攻4段'],['持续神罗','I0/90','二技能2段']],
+ madara:[['火海木龙','U I125','二技能2段'],['木龙下砸','I O35','组合技'],['须佐起手','Q U8','须佐']],
+ kurama:[['四段抓取','J0/190','普攻4段'],['尾兽玉','I U23','组合技二'],['子技追击','I Q23','子技能一']],
+ lee:[['百裂拳接膝击','U U33 U72','一技能3段'],['三连踢','Q Q18 Q42','三技能3段'],['表莲华','U I4 Q8','奥义']],
+ jiraiya:[['五段转常态','J0/165','常态'],['蓄丸回仙','J0/165 U225/60','超大玉'],['伙伴吐舌','J0/170 I225','蛤蟆吐舌']]
+};
+function drillInputs(recipe){
+ return recipe[1].split(' ').map(x=>{const [t,d]=x.slice(1).split('/');return [+t,drillKeys[x[0]],Number(d||3)]});
+}
+function drillObserve(g,r){
+ const a=g.p1,b=g.p2,s=a.kitState,w=g.world;
+ if(!r.started)return;
+ const names=[a.currentAnim,a.attackState,b.hitState,...w.effects.map(x=>x.animName),s.partner?.name];
+ if(s.normal)names.push('常态');
+ if(s.markTime>0)names.push('标记');
+ if(s.inKamuiSpace)names.push('空间');
+ if(s.inKamuiSpace)r.space=true;
+ if(a.currentAnim.includes('滑普攻'))r.swap=true;
+ if(names.some(n=>n?.includes(r.recipe[2]))){
+  r.seen=true;
+  if(r.recipe[2]==='雷球')r.ball ||= w.effects.some(f=>f.state?.detonated);
+ }
+ const valid=r.recipe[2]==='雷球'?r.ball:r.recipe[0]==='神威奥义'?r.space&&a.ultPoints<4:r.recipe[0]==='换位追击'?r.swap:true;
+ const lost=r.hp-b.hp;
+ if(valid&&r.seen&&lost>0&&r.presses>=r.keys.length){r.status='达成 · 实扣 '+lost;r.done=true}
+ else if(r.t>r.limit||a.isDead||b.isDead){r.status=lost<=0?'未命中 · 检查距离和纵深':r.presses<r.keys.length?'缺少输入 · 再试':'派生未接上 · 检查节奏和点数';r.done=true}
+}
+class Arena {
+ constructor(g){
+  this.g=g;this.recipes=drills;this.best=1;this.tape=[];this.mode='';this.records=[];this.side='p1';
+  this.resetSeries();
+  this.defaults={p1:this.lineup('p1'),p2:this.lineup('p2')};
+  const stored=this.read('reports',[]);if(Array.isArray(stored))this.records=stored.slice(0,20);
+  this.bind();
+  this.wheel(this.read('wheel',null));
+ }
+ wheel(p){
+  this.layout={left:p?.left===true,scale:[.9,.95,1].includes(p?.scale)?p.scale:1};
+  document.body.classList.toggle('arenaLeft',this.layout.left);
+  document.body.style.setProperty('--arena-scale',this.layout.scale);
+ }
+ controls(){
+  const set=p=>{this.wheel(p);this.save('wheel',this.layout);this.controls()};
+  this.panel('触屏布局','技能轮盘 · '+(this.layout.left?'左侧':'右侧')+' · '+Math.round(this.layout.scale*100)+'%');
+  this.button('切换左右手',()=>set({...this.layout,left:!this.layout.left}));
+  for(const scale of [.9,.95,1])this.button(scale*100+'%',()=>set({...this.layout,scale}));
+  this.button('恢复默认',()=>set(null));
+ }
+ bind(){
+  const g=this.g;
+  $('practicePick').onclick=()=>this.routes($('moveName').dataset.hero);
+  $('labTools').onclick=()=>this.tools();
+  $('arenaOpen').onclick=()=>this.setup();
+  $('arenaClose').onclick=()=>this.close();
+  $('arenaPanel').addEventListener('keydown',e=>e.stopPropagation());
+  $('netStats').onclick=()=>this.diagnostics();
+  $('reportOpen').onclick=()=>this.reports();
+  $('arenaPanel').addEventListener('pointerdown',e=>e.stopPropagation());
+ }
+ close(){
+  this.pendingPractice=null;
+  $('arenaPanel').hidden=true;
+  if(this.resume){this.g.paused=false;this.resume=false}
+  this.g.input.clearAll();this.g._accum=0;
+ }
+ panel(title,info=''){
+  const g=this.g;
+  if(g.screen==='battle'&&!g.online.connected&&!g.match.matchOver&&!g.paused){this.resume=true;g.paused=true}
+  g.input.clearAll();g._accum=0;
+  $('arenaPanel').hidden=false;$('arenaTitle').textContent=title;
+  $('arenaContent').replaceChildren();$('arenaContent').scrollTop=0;
+  if(info)this.line(info);
+ }
+ line(text){const el=document.createElement('p');el.textContent=text;$('arenaContent').append(el);return el}
+ button(text,fn){
+  const el=document.createElement('button');el.type='button';el.textContent=text;
+  el.onclick=async()=>{try{await fn()}catch(e){this.line(e.message)}};
+  $('arenaContent').append(el);return el;
+ }
+ routes(id){
+  if(this.g.online.connected)return;
+  this.panel('专项练习 · '+this.g.rosterData.characters.find(x=>x.id===id).name,'木桩同线 · 4 点 · 每 60 步约一秒。数字是按下步，斜线后为按住步数。');
+  for(const recipe of drills[id]){
+   const hint=drillInputs(recipe).map(([t,k,d])=>formatKeyCode(this.g.input.keybinds.p1[k])+t+(d>3?'/'+d:'')).join(' → ');
+   this.line(recipe[0]+'　'+hint);
+   this.button('去练这招',()=>this.practice(id,recipe,false));
+   this.button('示范',()=>this.practice(id,recipe,true));
+  }
+ }
+ async practice(id,recipe,demo){
+  const g=this.g;if(g.online.connected)return;
+  const before=g.selection,ticket=this.pendingPractice={};
+  g.selection=structuredClone(before);
+  g.selection.p1Squad=[id,...before.p1Squad.filter(x=>x!==id)].slice(0,3);
+  g.selection.p2Squad=['jf_naruto','pain','lee'];
+  const plan=g.selection,load=g.ui.prepareBattle('training');
+  g.selection=before;
+  if(!await load||this.pendingPractice!==ticket||g.online.connected)return;
+  this.close();$('moveClose').click();
+  g.selection=plan;
+  try{g.startMatch('training')}finally{g.selection=before}
+  const dist=recipe[2]==='雷球'?1.5:2.4;
+  g.world.isFighting=true;g.world.roundIntro=null;
+  g.p1.baseX=dist===1.5?2:-dist/2;g.p2.baseX=g.p1.baseX+dist;
+  if(recipe[1].includes('K'))g.p1.scrollKey='查克拉';
+    g.p1.baseY=g.p2.baseY=0;g.p1.facing=1;g.p2.facing=-1;g.p1.ultPoints=4;
+  const keys=drillInputs(recipe);
+  this.drill={id,recipe,keys,demo,started:demo,t:0,hp:g.p2.hp,limit:keys.at(-1)[0]+350,presses:0};
+  this.last=[id,recipe];$('drillTip').hidden=false;
+  $('drillTip').textContent=recipe[0]+' · '+recipe[1]+' · '+(demo?'示范':'请出招');
+ }
+ stop(){
+  this.mode='';this.index=0;this.drill=null;
+  $('drillTip').hidden=true;
+ }
+ tools(){
+  const g=this.g;
+  this.panel('木桩与练习','选定行为后返回演练。录制 1P 的操作，最多 15 秒。镜像会反转左右方向。');
+  this.button('触屏布局',()=>this.controls());
+  if(this.last){
+   this.button('重试',()=>this.practice(...this.last,false));
+   this.button('再看示范',()=>this.practice(...this.last,true));
+  }
+  this.button('选练习',()=>{this.close();$('trainMoves').click();this.routes(g.p1.charId)});
+  this.line('木桩行为');
+  for(const [k,v] of Object.entries({stand:'站立',walk_y:'纵向走位',sub_counter:'替身反击',ai:'对练',left:'向左',right:'向右',counter:'起身反打',delay:'受击 12 步替身'})){
+   this.button(v,()=>{this.stop();g.training.aiActive=k==='ai';g.training.dummyMode=k;this.hurt=0;this.close()});
+  }
+  this.button(g.training.noCrit?'开启暴击':'关闭暴击',()=>{g.world.trainingNoCrit=g.training.noCrit=!g.training.noCrit;this.close()});
+  this.line('输入录像 · '+this.tape.length+' / 900 步');
+  for(const [mode,name] of Object.entries({record:'录制',stop:'停止',play:'播放',loop:'循环',mirror:'镜像播放',clear:'清除'})){
+   this.button(name,()=>{
+    this.stop();
+    if(mode==='record'||mode==='clear'){this.tape=[];this.tapeFacing=g.p1.facing}
+    if(!['clear','stop'].includes(mode))this.mode=mode;
+    this.close();
+   });
+  }
+ }
+ beforePoll(){
+  const r=this.drill;if(!r?.demo)return;
+  for(const [t,k,d] of r.keys){
+   if(t===r.t)this.g.input.pressVirtual('p1',k);
+   if(t+d===r.t)this.g.input.releaseVirtual('p1',k);
+  }
+ }
+ dummy(input,base){
+  const g=this.g,r=this.drill;
+  if(r&&!r.done){
+   if(input.justPressed[r.keys[r.presses]?.[1]]){r.started=true;r.presses++}
+   else if(!r.started&&COMBAT_ACTIONS.some(k=>input.justPressed[k])){
+    $('drillTip').textContent='起手不符 · '+r.recipe[1]+' · 请重试';r.done=true;
+   }
+  }
+  if(this.mode==='record'){
+   $('drillTip').hidden=false;$('drillTip').textContent='录制 '+(this.tape.length+1)+' / 900';
+   this.tape.push(packInput(input));if(this.tape.length>=900){this.mode='';$('drillTip').textContent='录像已保存 · 15 秒'}
+  }else if(this.mode&&this.tape.length){
+   const p=unpackInput(this.tape[this.index++]);
+   if(this.mode==='mirror'){
+    [p.left,p.right]=[p.right,p.left];p.dirBufferX*=-1;p.dirJustPressedX*=-1;
+   }
+   if(this.index>=this.tape.length){this.index=0;if(this.mode!=='loop')this.mode=''}
+   return p;
+  }
+  const k=g.training.dummyMode,b=g.p2;
+  if(!g.training.aiActive&&['left','right','counter','delay'].includes(k)){
+   const p=unpackInput([0,0,0,0,0,null]);
+   if(k==='left'||k==='right')p[k]=true;
+   else if(b.hitState!=='无'){
+    this.hurt=(this.hurt||0)+1;
+    if(k==='delay'&&this.hurt>=12)p.justPressed.sub=true;
+   }else if(this.hurt){if(k==='counter')p.justPressed.attack=true;this.hurt=0}
+   return p;
+  }
+  return base;
+ }
+ afterStep(){
+  const r=this.drill;if(!r?.started)return;
+  r.t++;
+  if(!r.done){drillObserve(this.g,r);if(r.done)$('drillTip').textContent=r.recipe[0]+' · '+r.status+' · 复盘内重试'}
+ }
+ read(k,fallback){
+  try{return JSON.parse(localStorage.getItem('arena14.'+k))??fallback}catch{return fallback}
+ }
+ save(k,v){
+  try{localStorage.setItem('arena14.'+k,JSON.stringify(v))}catch{this.temporary=true}
+ }
+ resetSeries(best=1){
+  this.best=best;this.wins=[0,0];this.draws=0;this.history=[];this.finished=false;this.swapped=false;
+ }
+ lineup(side){
+  const g=this.g,s=g.selection,ids=s[side+'Squad'];
+  return {ids:[...ids],scrolls:ids.map(id=>g.scrollFor(side,id)),pets:[...s[side+'SummonQueue']],map:g.stageId};
+ }
+ apply(side,p){
+  const g=this.g,o=g.online,r=g.rosterData;
+  if(o.connected&&(o.locked||o.otherReady||side!==(o.guest?'p2':'p1')))throw Error('双方未准备时才可修改本方阵容');
+  const valid=(a,rows,k)=>Array.isArray(a)&&a.length===3&&new Set(a).size===3&&a.every(x=>rows.some(v=>v[k]===x));
+  if(!p||!valid(p.ids,r.characters,'id')||!valid(p.pets,r.summons,'key')||!Array.isArray(p.scrolls)||
+   !p.ids.every((id,i)=>g.canEquipScroll(id,p.scrolls[i]))||!r.stages.some(x=>x.id===p.map))throw Error('阵容缺失、重复或专属秘卷不匹配');
+  g.selection[side+'Squad']=[...p.ids];g.selection[side+'SummonQueue']=[...p.pets];
+  p.ids.forEach((id,i)=>g.selection[side+'Scrolls'][id]=p.scrolls[i]);
+  if(!o.guest)g.stageId=p.map;
+  g.normalizeSelection();g.ui._renderSelectScreen(g);if(o.connected)o.share();
+  g.ui.prepareBattle();this.close();
+ }
+ setup(side){
+  const g=this.g,o=g.online,r=g.rosterData;
+  side=o.connected?(o.guest?'p2':'p1'):side||'p1';
+  this.panel('宿舍擂台 · '+side.toUpperCase(),'同血或双倒平局，双方退场。3v3 打完整队才记一胜。');
+  if(o.connected && (o.locked||o.otherReady)){
+   this.line('已准备 · 需双方撤回再调整');
+   if(o.locked)this.button('撤回准备',()=>{o.withdraw();this.close()});
+   return;
+  }
+  const p=this.lineup(side),names=ids=>ids.map(id=>r.characters.find(x=>x.id===id)?.name||'?').join(' / ');
+  if(!o.guest){
+   if(!['ranked','training'].includes(g.mode))for(const n of [1,3,5])this.button((this.best===n?'◆ ':'')+({1:'单场',3:'三局两胜',5:'五局三胜'})[n],()=>{
+    if(this.history.length&&!this.finished&&this.best!==n)throw Error('系列赛中，请打完或退出后再改变赛制');
+    if(this.best===n&&!this.queue)return;
+    this.queue=null;this.resetSeries(n);if(o.connected)o.share();g.ui._renderSelectScreen(g);this.setup(side);
+   });
+   const stages=r.stages,idx=stages.findIndex(x=>x.id===g.stageId);
+   this.line('地点 · '+stages[idx].name);
+   const preview=document.createElement('div');preview.className='arenaPreview';
+   preview.style.backgroundImage='url("'+(stages[idx].layers.scene||stages[idx].layers.sky)+'")';
+   preview.style.backgroundPosition=stages[idx].rects?'center bottom':'center';
+   $('arenaContent').append(preview);
+   for(const [title,i] of [['‹ 上一张',idx-1],['下一张 ›',idx+1],['随机地图',null]])this.button(title,()=>{
+    p.map=stages[i===null?Math.floor(Math.random()*stages.length):(i+stages.length)%stages.length].id;this.apply(side,p);
+   });
+  }else this.line('房主选择 · '+this.best+' 局制');
+  this.line('当前顺序 · '+names(p.ids));
+  if(!o.connected)this.button('切至 '+(side==='p1'?'2P':'1P'),()=>this.setup(side==='p1'?'p2':'p1'));
+  this.button('轮换首发',()=>{for(const k of ['ids','scrolls'])p[k].push(p[k].shift());this.apply(side,p)});
+  this.button('随机阵容',()=>{
+   const pool=r.characters.slice();p.ids=Array.from({length:3},()=>pool.splice(Math.floor(Math.random()*pool.length),1)[0].id);
+   p.scrolls=p.ids.map(id=>g.scrollFor(side,id));this.apply(side,p);
+  });
+  this.button('默认阵容',()=>this.apply(side,this.defaults[side]));
+  for(let n=1;n<=3;n++){
+   const k=side+n,saved=this.read(k,null);
+   this.line(n+' · '+(Array.isArray(saved?.ids)?names(saved.ids)+' · '+saved.pets?.join?.(' / '):'未保存'));
+   this.button('保存 '+n,()=>{this.save(k,p);this.setup(side)});
+   if(saved)this.button('套用 '+n,()=>this.apply(side,saved));
+  }
+  if(!o.connected&&g.mode.endsWith('_pvp')){
+   this.line('胜者守擂 · 2 至 6 人，逗号分隔，空白默认两人');
+   const field=document.createElement('input');field.placeholder='甲，乙，丙';field.maxLength=72;$('arenaContent').append(field);
+   this.button('开始守擂',()=>{
+    const ids=(field.value||'选手一,选手二').split(/[,，]/).map(x=>x.trim());
+    if(ids.length<2||ids.length>6||ids.some(x=>!x)||new Set(ids).size!==ids.length)throw Error('请填 2 至 6 个不同昵称');
+    this.resetSeries();this.queue=ids;this.save('queue',ids);this.close();
+   });
+   const old=this.read('queue',[]);
+   if(Array.isArray(old)&&old.length>=2&&old.length<=6&&old.every(x=>typeof x==='string'))this.button('续接 '+old.join(' → '),()=>{this.resetSeries();this.queue=old;this.close()});
+   this.button('清空守擂',()=>{this.queue=null;this.save('queue',null);this.setup(side)});
+  }
+  this.button('触屏布局',()=>this.controls());
+  this.button('最近战报',()=>this.reports());
+ }
+ begin(){
+  const g=this.g;
+  if(['ranked','training'].includes(g.mode)){this.record=null;return}
+  if(this.finished||this.seriesMode!==g.mode&&this.history.length)this.resetSeries(this.best);
+  this.seriesMode=g.mode;
+  if(g.online.connected||!g.mode.endsWith('_pvp'))this.queue=null;
+  this.record={rules:DUEL_RULES,mode:g.mode,stage:g.stageId,selection:structuredClone(g.selection),
+   online:g.online.connected,seed:g.settings.gameplay.seed,hp:g.settings.gameplay.hpMultiplier,steps:[],checks:[],ai:[]};
+  if(this.queue)g.world.showSubtitle(this.queue.slice(0,2).join(' 对阵 '),2);
+ }
+ capture(pair){
+  const r=this.record;if(!r||r.overflow)return;
+  if(r.steps.length>=36000){r.overflow=true;r.steps=[];return}
+  if(r.mode.endsWith('_ai')&&!this.g.match.roundEndingTimer){
+   // Thinking consumes random draws and can request a facing lock. Neither is a button.
+   r.ai[r.steps.length]=[this.g.world.rng.state(),!!this.g.p2.aiFaceLockTarget,!!pair[1].held];
+  }
+  r.steps.push(pair.map(p=>packInput({held:{},buffered:{},justPressed:{},dirBufferX:0,dirJustPressedX:0,slidePair:null,...p})));
+ }
+ checkpoint(){
+  const r=this.record;
+  if(r&&!r.overflow&&r.steps.length%60===0)r.checks.push([r.steps.length,battleDigest(this.g)]);
+ }
+ settle(slot){
+  const g=this.g,m=g.match;
+  if(!this.record||m.logged)return;
+  m.logged=true;
+  const result=slot==='draw'?-1:Number(slot==='p2')^Number(this.swapped);
+  if(result<0)this.draws++;else this.wins[result]++;
+  this.finished=Math.max(...this.wins)>this.best/2;
+  const stats=[m.p1TotalStats,m.p2TotalStats];
+  const row={rules:DUEL_RULES,hands:[this.lineup('p1'),this.lineup('p2')],slot,reason:m.result.reason,stage:g.stageId,stats:structuredClone(stats),players:this.queue?.slice(0,2),ids:[g.selection.p1Squad,g.selection.p2Squad].map(x=>x.slice(0,g.mode.startsWith('3')?3:1))};
+  this.history.push(row);
+  if(this.queue){this.previous=[...this.queue];if(result>=0)this.queue.push(this.queue.splice(1-result,1)[0]);this.save('queue',this.queue)}
+  this.records=[row,...this.records].slice(0,20);this.save('reports',this.records);
+  this.lastReplay=this.record;this.lastReplay.end=battleDigest(g);this.record=null;
+  const labels=g.online.connected?(g.online.guest?'对方 / 我方 2P':'我方 1P / 对方'):(this.swapped?'原 1P 在右':'1P / 2P');
+  const score=this.queue?'下场 '+this.queue.slice(0,2).join(' / '):this.best>1?labels+'　'+this.wins.join(' : ')+' · '+this.draws+' 平':'';
+  $('resultMeta').textContent=score||$('resultMeta').textContent;
+  $('btnResultRematch').textContent=this.queue?'下一组':this.best===1?'再来一局':this.finished?'整组重开':'下一局';
+ }
+ reports(){
+  const g=this.g;
+  this.panel('最近对局 · 本机',this.temporary?'存储空间不足 · 本次临时保存':'仅保存最近 20 场，输入回放只保留本次最近一局。');
+  if(this.lastReplay&&!this.lastReplay.overflow&&!g.online.connected&&g.match.matchOver)this.button('播放上一局',()=>this.replay());
+  if(!g.online.connected&&g.match.matchOver&&g.mode.endsWith('_pvp')&&!this.queue)this.button('交换左右阵容',()=>{
+   const s=g.selection;
+   for(const key of ['Squad','Scrolls','SummonQueue','SummonKey'])[s['p1'+key],s['p2'+key]]=[s['p2'+key],s['p1'+key]];
+   this.swapped=!this.swapped;this.line('已换边，下一局生效，比分仍按原顺序。');
+  });
+  if(this.queue&&this.previous&&!g.online.connected)this.button('撤销上场轮换',()=>{this.queue=this.previous;this.previous=null;this.resetSeries();this.save('queue',this.queue);this.records.shift();this.lastReplay=null;$('resultMeta').textContent='已撤销 · '+this.queue.slice(0,2).join(' / ');this.save('reports',this.records);this.reports()});
+  if(g.online.connected)this.line('换房主请退出重新建房。');
+  for(const r of this.records){
+   if(!Array.isArray(r?.stats)||!r.stats[1]||!r.stats[0]||!Array.isArray(r.ids))continue;
+   this.line((Array.isArray(r.players)?r.players:[]).join(' / ')+'　'+(r.slot==='draw'?'平局':r.slot+' 胜')+' · '+r.reason+' · '+r.stage+'\n'+r.stats.map((x,i)=>r.ids[i]?.map?.(id=>g.rosterData.characters.find(c=>c.id===id)?.name).join('、')+'　实扣 '+x.actualDamage+' · 命中 '+x.hitsLanded+' · 连击 '+x.maxCombo+' · 替身 '+x.subsUsed+' · 奥义 '+x.ultsUsed).join('\n'));
+  }
+ }
+ replay(){
+  const g=this.g,r=this.lastReplay;
+  if(!r||r.rules!==DUEL_RULES||g.online.connected||!g.match.matchOver||!r.steps.length)return;
+  const noop=()=>{},ui=new Proxy({},{get:()=>noop});
+  const sim=Object.assign(Object.create(Object.getPrototypeOf(g)),g,{arena:null,ui,selection:structuredClone(r.selection),online:{connected:r.online},stageId:r.stage,
+    input:{clearAll:noop},renderer:{},assets:{playAudio:noop,playBgm:noop},settings:{...g.settings,gameplay:{...g.settings.gameplay,seed:r.seed,hpMultiplier:r.hp}},p1:null,p2:null,world:null});
+  sim.startMatch(r.mode);
+  this.panel('输入回放 · '+r.stage);
+  const canvas=document.createElement('canvas');canvas.width=1280;canvas.height=720;canvas.style.width='100%';
+  const ctx=canvas.getContext('2d'),label=this.line('');
+  let t=0,speed=1,paused=false,next=0;
+  this.button('暂停 / 继续',()=>paused=!paused);
+  this.button('倍速',()=>speed=speed===1?2:1);
+  this.button('重播',()=>this.replay());
+  $('arenaContent').append(canvas);
+  const renderer=new GameRenderer(canvas,g.assets,g.settings,g.rosterData);
+  let stamp=performance.now(),acc=0;
+  const loop=now=>{
+   if(!canvas.isConnected||$('arenaPanel').hidden)return;
+   if(!paused)acc+=Math.min(100,now-stamp)*speed;stamp=now;
+   while(!paused&&acc>=1000/60&&t<r.steps.length){
+    acc-=1000/60;
+    const pair=r.steps[t].map(unpackInput),ai=r.ai[t];
+    if(ai){
+      if(sim.world.rng.state()!==ai[0])sim.world.rng=createRng(ai[0]);
+      sim.p2.aiFaceLockTarget=ai[1]?sim.p1:null;
+      if(!ai[2])delete pair[1].held;
+    }
+    t++;sim._fixedStep(1/60,pair);
+    if((r.checks[next]?.[0]===t&&r.checks[next++][1]!==battleDigest(sim))||(t===r.steps.length&&r.end!==battleDigest(sim))){
+      label.textContent='第 '+t+' 步校验不一致，已停止';return;
+    }
+   }
+   renderer.renderBattle(sim.world,paused?0:1/60);
+   label.textContent=t+' / '+r.steps.length+' 步 · '+speed+'×'+(t===r.steps.length?' · 校验完成':'');
+   if(t<r.steps.length)requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+ }
+ diagnostics(){
+  const o=this.g.online;
+  if(!o.connected)return;
+  const brief={rules:DUEL_RULES,peer:o.peerRules,route:o.lan?'局域网':o.p2pActive?'直连':'中继',rtt:o.lastRtt,
+   frame:o.frame,lag:o.guest?o.seq-o.ack:o.ack-o.usedSeq,queue:o.guest?o.stepQueue.length:o.keyQueue.length,recovering:!!o.recovering,
+   stage:this.g.stageId,round:this.g.match.round,teams:['p1','p2'].map(s=>this.lineup(s).ids)};
+  this.panel('联机诊断',brief.route+' · '+(brief.rtt??'—')+' ms · 第 '+brief.frame+' 步\n确认差 '+brief.lag+' · 队列 '+brief.queue+' · '+(brief.recovering?'恢复中':'已连接')+'\n'+brief.rules+' / '+(brief.peer||'待确认'));
+  this.button('下载本地简报',()=>{
+   const link=document.createElement('a');link.download='arena-diagnostic.json';
+   link.href=URL.createObjectURL(new Blob([JSON.stringify(brief,null,2)],{type:'application/json'}));link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  });
+ }
+}
+
+
   /* ===== src/game.js ===== */
 /* src/game.js */
 
@@ -14180,7 +14772,7 @@ class GameController {
     chars.length = 3;
     // AI IS allowed to use duplicate summons (max 3 uses per match!)
     const pool = this.ranked.score >= 2900
-      ? ['熊猫', '熊猫', '大象', '大象', '贝壳']
+      ? ['熊猫', '鲨鱼', '大象', '蛤蟆仙人', '贝壳']
       : ['熊猫', '大象', '贝壳', '熊猫'];
     const aiSummons = [
       pool[Math.floor(Math.random() * pool.length)],
@@ -14188,7 +14780,7 @@ class GameController {
       pool[Math.floor(Math.random() * pool.length)],
     ];
     // Per-character scrolls: White Mask ALWAYS fixed to 宇智波反弹 ('反')!
-    const nonWmScrolls = this.ranked.score >= 2900 ? ['霸体', '散', '霸体', '散', '八连臭火'] : ['霸体', '散', '八连臭火'];
+    const nonWmScrolls = this.ranked.score >= 2900 ? ['霸体', '散', '豪火矢', '风杀阵', '八连臭火'] : ['霸体', '散', '八连臭火'];
     const aiScrolls = chars.map((cid) =>
       cid === 'white_mask' ? '反' : nonWmScrolls[Math.floor(Math.random() * nonWmScrolls.length)]
     );
@@ -14318,7 +14910,7 @@ class GameController {
     if(!panel||panel.hidden||this.mode!=='training'||!this.world)return;
     const row=this.review;
     const data=row?
-      row.keys.join(' → ')+'　'+row.move+'\n首中 '+(row.first??'—')+' 步 · 有效 '+row.count+' 段 · 实扣 '+row.damage+'\n'+row.note:'等待出招';
+      row.keys.join(' → ')+'　'+row.move+'\n首中 '+(row.first??'—')+' 步 · 首扣 '+(row.firstDamage??'—')+' · 有效 '+row.count+' 段 · 实扣 '+row.damage+'\n'+(row.source||'')+' '+row.note:'等待出招';
     const text=(this.reviewPaused?'第 '+this.world.stepIndex+' 步 · ':'')+data;
     const output=document.getElementById('labReadout');
     if(output.textContent!==text)output.textContent=text;
@@ -14334,9 +14926,9 @@ class GameController {
 
   reviewStep(input,before,wasBusy) {
     const c=this.p1, t=this.world.stepIndex;
-    const names={attack:'普攻',skill1:'一技',skill2:'二技',subSkill:'子技',ultimate:'奥义',scroll:'秘卷',summon:'通灵',sub:'替身'};
+    const names={combo:'组合技',attack:'普攻',skill1:'一技',skill2:'二技',subSkill:'子技',ultimate:'奥义',scroll:'秘卷',summon:'通灵',sub:'替身'};
     const keys=Object.keys(names).filter(k=>input.justPressed[k]);
-    if(keys.length && (!this.review||!wasBusy&&t-this.review.last>24)){
+    if(before.start){
       this.review={keys:[],start:t,last:t,move:'未确认',first:null,count:0,damage:0,note:'未确认',subs:this.p2.stats.subsUsed};
     }
     const row=this.review;
@@ -14344,7 +14936,8 @@ class GameController {
     if(keys.length){
       row.keys.push(...keys.map(k=>names[k]));row.keys=row.keys.slice(-6);
       row.last=t;
-      if(c.attackState===before.anim){
+      if(keys.includes('combo')&&!c.kit.useComboShortcut)row.note='该角色无组合快捷技';
+      else if(c.attackState===before.anim){
         row.note=c.hitState!=='无'?'受击中断':keys.includes('ultimate')&&c.ultPoints<c.ultUnlockPoints?'奥义点不足':
           wasBusy&&row.first==null&&c.kitState.action?.move.follow?'需要上一段打中':
           wasBusy?'还在后摇或错过窗口':keys.some(k=>c.cd[({skill1:'s1',skill2:'s2',sub:'sub'})[k]]>0)?'冷却中或未按到窗口':'未确认';
@@ -14353,10 +14946,12 @@ class GameController {
     if(c.attackState!=='无'&&c.attackState!==before.anim){
       row.move=c.attackState;row.note='已出招';row.last=t;
     }
-    if(c.stats.hitsLanded>before.contacts){
+    if(before.events.length){
       row.first??=t-row.start;
-      row.damage+=c.stats.actualDamage-before.hp;
-      row.count+=c.stats.damagingHits-before.hits;
+      for(const [label,kind,hp] of before.events){
+        row.source=label+' · '+kind;
+        if(hp<0){row.firstDamage??=t-row.start;row.damage-=hp;row.count++}
+      }
       row.note='已接触';row.last=t;
     }
     if(this.p2.stats.subsUsed>row.subs)row.note='对手已替身';
@@ -14373,6 +14968,7 @@ class GameController {
   }
 
   releaseBattle() {
+    this.arena?.stop();
     this.review=null;this.reviewPaused=false;
     this.renderer?.particleRunner?.clear?.();
     this.renderer?._activeEmitterKeys?.clear();
@@ -14380,6 +14976,7 @@ class GameController {
   }
 
   goTitle() {
+    if(this.arena){this.arena.resetSeries();this.arena.queue=null;this.arena.close()}
     this.releaseBattle();
     this.pendingRanked = null;
     this.online?.leave();
@@ -14402,6 +14999,7 @@ class GameController {
   }
 
   startMatch(mode = null) {
+    this.arena?.stop();
     if (mode) this.mode = mode;
     this.normalizeSelection();
     const rankedOpp = this.prepareOpponent();
@@ -14437,6 +15035,7 @@ class GameController {
     this.assets.playBgm(stage?.bgm);
 
     this._initRound();
+    this.arena?.begin();
     this.ui.showScreen('battle', this);
     this.ui.applyHudMode(this.settings.gameplay.hudMode);
     this.ui.syncBattleIcons(this);
@@ -14461,6 +15060,7 @@ class GameController {
       trainingAiEnabled: this.mode === 'training' && this.training.aiActive,
     });
 
+    this.world.arenaItems=Object.fromEntries([...this.rosterData.summons,...this.rosterData.scrolls].filter(x=>x.frames).map(x=>[x.key,x]));
     this.world.onlineMatch = this.online.connected;
     if (this.match.round > 1 && prevP1) this.match.p1SummonUsed = prevP1.summonUsedCount || 0;
     if (this.match.round > 1 && prevP2) this.match.p2SummonUsed = prevP2.summonUsedCount || 0;
@@ -14562,6 +15162,7 @@ class GameController {
   }
 
   trainingResetPositions() {
+    if(this.mode==='training')this.arena?.stop();
     if (this.mode !== 'training' || !this.world || !this.p1 || !this.p2) return;
     const sp1 = this.training.savedP1Pos || { x: WORLD.P1_SPAWN_X, y: WORLD.SPAWN_Y, f: 1 };
     const sp2 = this.training.savedP2Pos || { x: WORLD.P2_SPAWN_X, y: WORLD.SPAWN_Y, f: -1 };
@@ -14643,6 +15244,7 @@ class GameController {
     }
 
     if (this.mode === 'training') {
+      this.arena?.stop();
       // Don't let persistent summons strike while the owner waits to respawn.
       this.world.invalidateTrainingEntities(deadChar);
       if (isUltKo && killer) {
@@ -14668,7 +15270,13 @@ class GameController {
     }
 
     this.world.isFighting = false;
-    this.match.pendingWinnerSlot = deadChar.slot === 'p1' ? 'p2' : 'p1';
+    const both=this.p1.isDead&&this.p2.isDead;
+    this.setOutcome(both?'draw':deadChar.slot==='p1'?'p2':'p1',both?'双方倒地':'击倒');
+    if(both){
+      this.match.roundEndingTimer=1.65;
+      this.world.triggerKoBanner('双方倒地');
+      return;
+    }
     if (isUltKo && killer) {
       this.world.triggerUltFinisher(killer, deadChar);
       this.match.roundEndingTimer = 4.0;
@@ -14680,24 +15288,38 @@ class GameController {
     }
   }
 
+  setOutcome(outcome,reason){
+    const m=this.match;
+    m.pendingWinnerSlot=outcome;
+    m.result={roundId:m.round,outcome,reason,remainingHp:[this.p1.hp,this.p2.hp],
+      defeatedSlots:['p1','p2'].filter(x=>x!==outcome),settled:false};
+  }
+
   _finishRound() {
+    if(this.match.matchOver||this.match.result?.settled||!this.match.pendingWinnerSlot)return;
+    if(!this.match.result)this.setOutcome(this.match.pendingWinnerSlot,'击倒');
+    this.match.result.settled=true;
     this._accumulateStats();
     const is3v3 = this.mode === '3v3_ai' || this.mode === '3v3_pvp' || this.mode === 'ranked';
-    const winnerSlot = this.match.pendingWinnerSlot;
+    let winnerSlot = this.match.pendingWinnerSlot;
 
     if (is3v3) {
-      if (winnerSlot === 'p1') this.match.p2Idx += 1;
-      else this.match.p1Idx += 1;
+      if (winnerSlot !== 'p2') this.match.p2Idx += 1;
+      if (winnerSlot !== 'p1') this.match.p1Idx += 1;
+      if(winnerSlot==='draw'&&this.match.p1Idx!==this.match.p2Idx&&Math.max(this.match.p1Idx,this.match.p2Idx)>=3){
+        winnerSlot=this.match.p1Idx<3?'p1':'p2';
+        this.match.result.outcome=this.match.pendingWinnerSlot=winnerSlot;
+      }
 
       if (this.match.p1Idx < 3 && this.match.p2Idx < 3) {
         this.match.round += 1;
-        this.match.pendingWinnerSlot = null;
+        this.match.pendingWinnerSlot = null;this.match.result=null;
         this._initRound(winnerSlot === 'p1', winnerSlot === 'p2');
         return;
       }
     }
 
-    if (this.mode === 'ranked') {
+    if (this.mode === 'ranked' && winnerSlot!=='draw') {
       const oldScore = this.ranked.score;
       const won = winnerSlot === 'p1';
       const delta = won ? 100 : -50;
@@ -14721,8 +15343,9 @@ class GameController {
     }
 
     this.match.matchOver = true;
-    const winChar = winnerSlot === 'p1' ? this.p1 : this.p2;
+    const winChar = winnerSlot==='draw'?null:winnerSlot === 'p1' ? this.p1 : this.p2;
     this.ui.showResult(this, winnerSlot, winChar);
+    this.arena?.settle(winnerSlot);
   }
 
   _update(dt) {
@@ -14750,10 +15373,12 @@ class GameController {
   }
 
   _fixedStep(dt, inputs = null) {
+    if(this.match.matchOver)return;
     this.match.matchDuration += dt;
 
     if (this.match.roundEndingTimer > 0) {
       const p1Peek = inputs?.[0] ?? this.input.pollPlayer('p1');
+      this.arena?.capture([p1Peek,inputs?.[1]||{justPressed:{},held:{},buffered:{},dirBufferX:0,dirJustPressedX:0,slidePair:null}]);
       if (this.world.ultFinisher && this.world.ultFinisher.elapsed >= 0.85 && (p1Peek.justPressed.sub || p1Peek.justPressed.attack)) {
         this.world.skipUltFinisher();
         this.match.roundEndingTimer = Math.min(this.match.roundEndingTimer, 0.08);
@@ -14767,13 +15392,15 @@ class GameController {
       return;
     }
 
+    if(this.mode==='training')this.arena?.beforePoll();
     const p1Input = inputs?.[0] ?? this.input.pollPlayer('p1');
     let p2Input;
-    if (this.mode === '1v1_pvp' || this.mode === '3v3_pvp') {
+    if (inputs || this.mode === '1v1_pvp' || this.mode === '3v3_pvp') {
       p2Input = inputs?.[1] ?? this.input.pollPlayer('p2');
     } else if (this.mode === 'training') {
       const dummyMode = this.training.aiActive ? 'ai' : this.training.dummyMode;
       p2Input = this.aiP2.think(this.p2, dt, this.world, dummyMode);
+      if(this.arena)p2Input=this.arena.dummy(p1Input,p2Input);
     } else {
       p2Input = this.aiP2.think(this.p2, dt, this.world, null);
     }
@@ -14784,16 +15411,26 @@ class GameController {
       if(on && !w.traceHit)w.traceHit=w.reviewTrace=e=>{if(e.reason!=='already-hit')w.lastContact=e};
       if(!on&&w.reviewTrace){if(w.traceHit===w.reviewTrace)w.traceHit=null;w.reviewTrace=null;w.lastContact=null}
     }
-    const prior=this.mode==='training'?{anim:this.p1.attackState,contacts:this.p1.stats.hitsLanded,hits:this.p1.stats.damagingHits,hp:this.p1.stats.actualDamage}:null;
+    const prior=this.mode==='training'?{anim:this.p1.attackState,events:[]}:null;
+    if(prior){
+      prior.start=COMBAT_ACTIONS.some(k=>p1Input.justPressed[k])&&(!this.review||prior.anim==='无'&&w.stepIndex+1-this.review.last>24);
+      if(prior.start)this.p1.reviewId=(this.p1.reviewId||0)+1;
+      w.reviewHit=(box,result)=>{
+        if(box.owner===this.p1&&box.sourceId===this.p1.reviewId)prior.events.push([box.label,result.kind,result.hpDelta]);
+      };
+    }
+    this.arena?.capture([p1Input,p2Input]);
     this.world.step(dt, { p1: p1Input, p2: p2Input });
+    if(prior){w.reviewHit=null;this.arena?.afterStep()}
     if(prior)this.reviewStep(p1Input,prior,prior.anim!=='无');
 
     if (this.mode !== 'training' && this.world.isFighting && this.world.roundTimer <= 0) {
       this.world.isFighting = false;
-      this.match.pendingWinnerSlot = this.p1.hp >= this.p2.hp ? 'p1' : 'p2';
+      this.setOutcome(this.p1.hp===this.p2.hp?'draw':this.p1.hp>this.p2.hp?'p1':'p2','时间到');
       this.match.roundEndingTimer = 1.4;
-      this.world.showSubtitle('时间到！按剩余血量判定胜负', 1.4);
+      this.world.showSubtitle(this.match.pendingWinnerSlot==='draw'?'同血平局 · 双方退场':'时间到！按剩余血量判定胜负', 1.4);
     }
+    this.arena?.checkpoint();
   }
 }
 
@@ -14864,6 +15501,7 @@ async function boot() {
 
     ui.attachGame(game);
     game.online = new OnlineDuel(game);
+    game.arena=new Arena(game);
     game.start();
     game.online.openInvite();
 
