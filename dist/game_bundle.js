@@ -10221,7 +10221,7 @@ class GameRenderer {
       const bodyH = (ch.hitState === '浮空' || ch.hitState === '躺地' ? ch.bodyHeights[1] : ch.bodyHeights[0]) * ppuScreen;
       const bodyBot = this.worldToScreen(ch.baseX, ch.bodyY, cam).sy;
       ctx.strokeStyle = 'rgba(34, 197, 94, 0.55)';
-      ctx.strokeRect(base.sx - gw * 0.4, bodyBot - bodyH, gw * 0.8, bodyH);
+      ctx.strokeRect(base.sx - gw * 0.5, bodyBot - bodyH, gw, bodyH);
 
       ctx.fillStyle = '#fef08a';
       ctx.fillText(
@@ -10249,8 +10249,13 @@ class GameRenderer {
       ctx.lineWidth = 2;
       ctx.fillRect(p.sx - w * 0.5, p.sy - h * 0.5, w, h);
       ctx.strokeRect(p.sx - w * 0.5, p.sy - h * 0.5, w, h);
+      // The filled footprint tests depth. Outline the separate vertical reach.
+      ctx.save();
+      ctx.setLineDash([5,4]);
+      ctx.strokeRect(p.sx-w*.5,p.sy-hb.airMax*ppuScreen,w,(hb.airMax-hb.airMin)*ppuScreen);
+      ctx.restore();
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(`${hb.label} ${hb.dmg} [${hb.airMin}-${hb.airMax}]`, p.sx - w * 0.45, p.sy - h * 0.5 - 4);
+      ctx.fillText(`${hb.label} ${hb.dmg} [${+hb.airMin.toFixed(2)}-${+hb.airMax.toFixed(2)}]`, p.sx - w * 0.45, p.sy - h * 0.5 - 4);
     }
     ctx.restore();
   }
@@ -10946,7 +10951,7 @@ const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
-const DUEL_RULES = 'arena14-1';
+const DUEL_RULES = 'landing15';
 class OnlineDuel {
   constructor(game) {
     this.game = game;
@@ -12808,6 +12813,7 @@ class UIManager {
     const { world, p1, p2 } = game;
     if (!world || !p1 || !p2) return;
 
+    const setText=(el,value)=>{if(el.textContent!==String(value))el.textContent=value};
     const inFinisher = Boolean(world.ultFinisher && !world.ultFinisher.done);
     const hudEl = $('battleHud');
     const local=game.online.guest?p2:p1, s=local.kitState;
@@ -12872,16 +12878,16 @@ class UIManager {
 
     if (game.mode === 'ranked') {
       const r = getRankInfoUi(game.ranked?.score ?? 2400);
-      $('roundLabel').textContent = `排位 ${r.title}${r.score} · R${game.match.round}`;
+      setText($('roundLabel'), `排位 ${r.title}${r.score} · R${game.match.round}`);
     } else {
-      $('roundLabel').textContent = game.mode === 'training' ? '演练模式' : `第 ${game.match.round} 回合`;
+      setText($('roundLabel'), game.mode === 'training' ? '演练模式' : `第 ${game.match.round} 回合`);
     }
-    $('roundTimer').textContent = game.mode === 'training' ? '∞' : String(Math.ceil(world.roundTimer));
+    setText($('roundTimer'), game.mode === 'training' ? '∞' : String(Math.ceil(world.roundTimer)));
 
     const updateSide = (ch, prefix) => {
       const hpPct = (ch.hp / ch.maxHp) * 100;
       const trailPct = (ch.hpTrail / ch.maxHp) * 100;
-      $(`${prefix}HpNum`).textContent = `${ch.hp}/${ch.maxHp}`;
+      setText($(`${prefix}HpNum`), `${ch.hp}/${ch.maxHp}`);
       const fill = $(`${prefix}HpFill`);
       fill.style.width = `${hpPct}%`;
       fill.classList.toggle('low', hpPct < 26);
@@ -12895,13 +12901,13 @@ class UIManager {
 
       const badge = $(`${prefix}ProtBadge`);
       if (ch.airProtLevel >= 5) {
-        badge.textContent = `红保 -${Math.round(ch.protDr * 100)}%`;
-        badge.className = 'prot-badge red';
+        setText(badge, `红保 -${Math.round(ch.protDr * 100)}%`);
+        if(badge.className!=='prot-badge red')badge.className = 'prot-badge red';
       } else if (ch.airProtLevel >= 2) {
-        badge.textContent = ch.airProtLevel >= 3 ? `黄保 -${Math.round(ch.protDr * 100)}%` : '黄保';
-        badge.className = 'prot-badge';
+        setText(badge, ch.airProtLevel >= 3 ? `黄保 -${Math.round(ch.protDr * 100)}%` : '黄保');
+        if(badge.className!=='prot-badge')badge.className = 'prot-badge';
       } else {
-        badge.className = 'prot-badge hidden';
+        if(badge.className!=='prot-badge hidden')badge.className = 'prot-badge hidden';
       }
 
       const tags = [];
@@ -12909,7 +12915,7 @@ class UIManager {
       else if (ch.isSuperArmor) tags.push(`霸体 ${ch.superArmorTimer.toFixed(1)}s`);
       if (ch.specialForm === '虚化') tags.push('神威虚化');
       if (ch.kitState?.markTimer > 0) tags.push('飞雷神印记');
-      $(`${prefix}StatusTag`).textContent = tags.join(' · ');
+      setText($(`${prefix}StatusTag`), tags.join(' · '));
 
       const pcP = prefix === 'p1' ? 'pcP1' : 'pcP2';
       if ($(`${pcP}S2Img`) && ch.uiIcons.s2 && !$(`${pcP}S2Img`).src.endsWith(ch.uiIcons.s2)) {
@@ -12921,10 +12927,10 @@ class UIManager {
         const el = $(elId);
         if (!el) return;
         if (val > 0.05 && !hideForYellow) {
-          el.classList.remove('hidden');
-          el.textContent = val >= 1 ? Math.ceil(val) : val.toFixed(1);
+          el.classList.toggle('hidden', false);
+          setText(el, val >= 1 ? Math.ceil(val) : val.toFixed(1));
         } else {
-          el.classList.add('hidden');
+          el.classList.toggle('hidden', true);
         }
       };
 
@@ -12940,10 +12946,10 @@ class UIManager {
         const txt = $(txtId);
         if (txt) {
           if (secs > 0.05) {
-            txt.classList.remove('hidden');
-            txt.textContent = `${secs.toFixed(1)}s`;
+            txt.classList.toggle('hidden', false);
+            setText(txt, `${secs.toFixed(1)}s`);
           } else {
-            txt.classList.add('hidden');
+            txt.classList.toggle('hidden', true);
           }
         }
       };
@@ -12967,14 +12973,14 @@ class UIManager {
       }
       const cntEl = $(`${pcP}SummonCount`);
       if (cntEl) {
-        cntEl.textContent = smLeft > 0 ? `x${smLeft}` : '0';
+        setText(cntEl, smLeft > 0 ? `x${smLeft}` : '0');
         cntEl.classList.toggle('empty', smLeft <= 0);
       }
       $(`${pcP}SummonSlot`)?.classList.toggle('exhausted', smLeft <= 0);
       if (prefix === (game.online.guest ? 'p2' : 'p1')) {
         const wCnt = $('wheelSummonCount');
         if (wCnt) {
-          wCnt.textContent = smLeft > 0 ? `x${smLeft}` : '0';
+          setText(wCnt, smLeft > 0 ? `x${smLeft}` : '0');
           wCnt.classList.toggle('empty', smLeft <= 0);
         }
         $('wheelBtnSummon')?.classList.toggle('exhausted', smLeft <= 0);
@@ -13007,10 +13013,10 @@ class UIManager {
       const c = world.combos[slot];
       const el = $(`${slot}Combo`);
       if (c.count >= 2) {
-        el.classList.remove('hidden');
-        el.textContent = `${c.count} HIT`;
+        el.classList.toggle('hidden', false);
+        setText(el, `${c.count} HIT`);
       } else {
-        el.classList.add('hidden');
+        el.classList.toggle('hidden', true);
       }
     }
   }
@@ -13598,6 +13604,7 @@ const expansionKits = (() => {
       [6,[.28,.6,1,1.4,1.8,2.2]]],
   };
   function begin(ch, w, move, type, sound) {
+    if(type==='普攻' && ch.hitState==='无' && ch.airHeight>0 && ['minato','jiraiya','kurama'].includes(ch.charId))ch.land();
     ch.enterAttackStage(move.anim, move.anim, 0, true, w);
     const timeline = ch.timelines[move.anim];
     const sourceWindow = ch.charId === 'madara' && type === '普攻' &&
@@ -14004,6 +14011,13 @@ const expansionKits = (() => {
     }
     const dir=ch.facing;
     const offset=move.repel?0:move.reach*.45;
+    // Only 3A and 5A lack extracted boxes. Bound their vertical reach by
+    // the next authored normal, leaving all sourced frames and widths untouched.
+    let ceiling=type==='组合技'&&index>1?25:10;
+    if(basic&&ch.charId==='minato'){
+      const next={'普攻3段':'普攻4段','普攻5段':'普攻6段'}[move.anim];
+      if(next)ceiling=ch.timelines[next]?.strikes?.[0]?.box.airRange[1]??ceiling;
+    }
     const lift=last && (!act.combo||type==='组合技') && !move.pull && !move.follow && (!basic || move.finisher);
     const launch=last&&move.slam?{eff:'击落',param:move.slam,anim:'空中受击1'}:{eff:'击飞',param:lift?10:5,anim:'空中受击1'};
     const heavy=lift || (last && move.damage>600);
@@ -14019,7 +14033,7 @@ const expansionKits = (() => {
     return w.spawnAttackBox({
       breakGrabTag:act.breakTag||move.breakTag||'',vsGrab:lift?launch:{eff:'僵直',param:.65,anim:'地面受击1'},
       owner:ch,label:ch.currentAnim,x,y:ch.baseY,
-      w:width,h:ult?4:move.repel?3:2,airRange:[0,type==='组合技'&&index>1?25:10],duration:.075,
+      w:width,h:ult?4:move.repel?3:2,airRange:[0,ceiling],duration:.075,
       dmg:Math.round(move.damage/move.times.length),orbType:type==='组合技'?'暂无':type,power:ult?3:basic?0:1,
       vsStand:lift?launch:{eff:'僵直',param:ult ? .95 : .68,anim:'地面受击1'},vsAir:launch,vsGround:launch,
       pullEff:move.pull?'水平吸附':'暂无',pullX:(2-offset)*dir,pullTime:.4,pullSpd:30,
@@ -14138,7 +14152,9 @@ const expansionKits = (() => {
         if(!valid(t)||t.slot!==state.foxSlot||t.lifeEpoch!==state.foxEpoch||t.stats.subsUsed!==state.foxSubs)state.follow=0;
       }
       if(state.reserve && ch.isSpeedOverride && ch.attackState!=='一技能丸跑')ch.stopSpeedOverride();
-      if(ch.attackState==='无' && state.action && (ch.isJumping||state.action.riding) && ch.hitState==='无')ch.land();
+      // Reaching the apex clears isJumping but leaves the actor above the floor.
+      // Resolve the landing before held inputs can start the next grounded action.
+      if(ch.attackState==='无' && state.action && ch.hitState==='无' && (ch.airHeight>0||ch.isJumping||state.action.riding))ch.land();
       if(w.roundIntro?.phase==='countdown' && ch.attackState==='无') {
         ch.enterAttackStage('出场','出场',0,false,w);
       } else if(ch.attackState==='出场' && w.isFighting) {
@@ -14898,7 +14914,7 @@ class GameController {
     const tick = (ts) => {
       const rawDt = (ts - this._lastTs) / 1000;
       this._lastTs = ts;
-      const dt = Math.min(0.033, Math.max(0, rawDt));
+      const dt = Math.min(this.online.connected ? 0.033 : 3 * WORLD.FIXED_DT, Math.max(0, rawDt));
       this._update(dt);
       this._raf = requestAnimationFrame(tick);
     };
@@ -15368,10 +15384,15 @@ class GameController {
       this.online.guestTick(dt);
     } else if (!this.paused && !this.reviewPaused) {
       this._accum += dt;
+      // On high-refresh displays, don't redraw an identical offline battle state.
+      if(!this.online.connected){
+        if(this._accum<WORLD.FIXED_DT)return;
+        dt=0;
+      }
       while (this._accum >= WORLD.FIXED_DT) {
         this._accum -= WORLD.FIXED_DT;
         if (this.online.connected) this.online.hostTick();
-        else this._fixedStep(WORLD.FIXED_DT);
+        else {this._fixedStep(WORLD.FIXED_DT);dt+=WORLD.FIXED_DT}
       }
     }
 
