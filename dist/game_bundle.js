@@ -1045,6 +1045,36 @@ function spawnItemHit(world, fx, type, width, damage, lift, { duration = 0.13, i
 
 // B event times are imported from the supplied normal-mode clips.
 // Geometry, strength, buff duration and trajectory are web adaptations.
+// Event positions are relative to the effect, including mirrored pulls.
+function impactFromClip(world,f,n,label){
+  const b=f.timeline.boxes?.[n];
+  if(!b)return;
+  return world.spawnAttackBox({...b,owner:f.owner,ownerVfx:f,label,
+    x:f.x+f.facing*b.x,y:f.y+b.y,pullX:f.facing*b.pullX,oncePerTarget:true});
+}
+function castSages(ch,w,x,y,dir){
+  const name='蛤蟆仙人',key='extra:'+name,chant=w.getVfxTimeline(key+'攻击');
+  // At B0 the 1.43 counter exits after six 0.6 s loops, back to frame 10 of the summon.
+  let cycles=0;
+  w.spawnEffect({owner:ch,x:clamp(x,WORLD.MAP_X_MIN,WORLD.MAP_X_MAX),y,facing:dir,
+    animName:name,unitySceneKey:key,timeline:w.getVfxTimeline(key),
+    onEvent(f,anim,n,world){
+      if(anim===name){
+        if(n===1)f.switchStage(name+'攻击',0,chant,null,key+'攻击');
+      }else if(n===0){
+        if(++cycles>6)f.switchStage(name,10,{...w.getVfxTimeline(key),sampleRate:10},null,key);
+      }else{
+        const pulse=impactFromClip(world,f,n,name);
+        if(pulse&&ch.charId==='jiraiya')pulse.hitCallback='清除霸体';
+      }
+    },
+    onUpdate(f,dt){
+      if(f.animName!==name && f.animTime+dt>=chant.duration-1e-6){
+        f.switchStage(f.animName,0,chant);
+      }
+    }
+  });
+}
 function castArenaItem(ch,w,key,type){
   const meta=w.arenaItems[key],dir=ch.facing;
   ch.setCooldown(type,meta.cd);
@@ -1054,6 +1084,7 @@ function castArenaItem(ch,w,key,type){
   for(const lane of arrows?[-1,0,1]:[0]){
     const x=ch.baseX+dir*(arrows?2+ch.inputDir.x*dir:1.4);
     const y=clamp(ch.baseY+(arrows?ch.inputDir.y*1.1+lane*.7:0),WORLD.MAP_Y_MIN,WORLD.MAP_Y_MAX);
+    if(key==='蛤蟆仙人'){castSages(ch,w,x,y,dir);continue;}
     w.spawnEffect({owner:ch,x,y,facing:dir,animName:key,timeline:meta.timeline,
       state:{frames:meta.frames,hit:false},
       onUpdate(f,dt){
@@ -1071,14 +1102,13 @@ function castArenaItem(ch,w,key,type){
           if(n===3&&!f.state.hit)f.facing*=-1;
           if(!(n===1||n===3&&!f.state.hit))return;
         }
-        if(key==='蛤蟆仙人'&&n!==1)return;
         const launch={eff:wind&&n<3?'僵直':'击飞',param:wind&&n<3?.18:7,anim:wind&&n<3?'地面受击1':'空中受击1'};
         world.spawnAttackBox({owner:f.owner,ownerVfx:f,x:f.x,y:f.y,followType:'跟随底座',
-          w:wind?5:arrows?2.5:shark?3.6:12,h:arrows?1.4:3,airRange:[0,7],duration:wind?.14:arrows?.66:shark?.52:.26,
-          dmg:wind?90:arrows?120:shark?380:360,power:1,orbType:type,label:key,
+          w:wind?5:arrows?2.5:3.6,h:arrows?1.4:3,airRange:[0,7],duration:wind?.14:arrows?.66:.52,
+          dmg:wind?90:arrows?120:380,power:1,orbType:type,label:key,
           vsAir:launch,vsStand:launch,vsGround:launch,hitstop:.04,hitVfxType:'属性',
           pullEff:wind?'水平吸附':'暂无',pullTime:.2,pullSpd:12,kbPower:1,
-          hitCallback:shark?'咬中':key==='蛤蟆仙人'&&f.owner.charId==='jiraiya'?'清除霸体':'暂无'});
+          hitCallback:shark?'咬中':'暂无'});
       }
     });
   }
@@ -9353,6 +9383,20 @@ class GameRenderer {
 
     for(const ch of world.characters){
       if(ch.charId==='minato' && !ch.isDead)this._drawMinato(ch,world,cam,ppuScreen);
+      if(ch.charId==='madara' && ch.kitState.fire>0){
+        const s=ch.kitState,p=this.worldToScreen(s.fireX,s.fireY,cam),t=4-s.fire,c=this.ctx;
+        c.save();c.translate(p.sx,p.sy);c.scale(ppuScreen,ppuScreen);
+        c.globalAlpha=Math.min(1,s.fire*3,t*3);
+        for(let i=0;i<23;i++){
+          const x=(i/22-.5)*s.fireWidth,y=Math.sin(i*12)*.19;
+          const h=.28+.15*Math.sin(t*13+i*15)+.12*Math.sin(t*23-i*7);
+          c.fillStyle='#ff511e77';c.fillRect(x-.48,y-.09,.96,.16);
+          c.fillStyle='#ff6d1be0';c.fillRect(x-.18,y-h,.36,h);
+          c.fillStyle='#ffe774';c.fillRect(x-.09,y-h*.63,.18,h*.63);
+          c.fillRect(x+.16*Math.sin(i+t*6),y-h*1.8,.07,.08);
+        }
+        c.restore();
+      }
     }
 
     // Short live tether only during a confirmed pull. Never retain a target in the renderer.
@@ -9376,7 +9420,7 @@ class GameRenderer {
       drawList.push({ y: ch.baseY, kind: 'char', obj: ch });
     }
     for (const fx of world.effects) {
-      drawList.push({ y: fx.y - 0.05, kind: 'fx', obj: fx });
+      drawList.push({ y: fx.animName?.startsWith('解斑') ? WORLD.MAP_Y_MAX+1 : fx.y - 0.05, kind: 'fx', obj: fx });
     }
     drawList.sort((a, b) => b.y - a.y);
 
@@ -9800,14 +9844,10 @@ class GameRenderer {
     if(fx.state?.frames){
       const frames=fx.state.frames,img=this.assets.getImage(frames[Math.min(frames.length-1,Math.floor(fx.animTime/fx.duration*frames.length))]);
       if(img){
-        const width=ppuScreen*({'豪火矢':2,'鲨鱼':4,'风杀阵':4,'蛤蟆仙人':4}[fx.animName]||3);
+        const width=ppuScreen*({'豪火矢':2,'鲨鱼':4,'风杀阵':4}[fx.animName]||3);
         const height=width*img.height/img.width;
         ctx.save();ctx.translate(pos.sx,pos.sy);ctx.scale(fx.facing,1);
         ctx.drawImage(img,-width/2,-height,width,height);
-        if(fx.animName==='蛤蟆仙人'&&fx.animTime>.85){
-          ctx.strokeStyle='#ffdfa199';ctx.lineWidth=2;
-          for(let i=1;i<=3;i++){ctx.beginPath();ctx.ellipse(0,-height*.6,width*(fx.animTime-.8)*i,height*.6,0,0,Math.PI*2);ctx.stroke()}
-        }
         ctx.restore();
       }
       return;
@@ -11198,7 +11238,7 @@ const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
-const DUEL_RULES = 'range20';
+const DUEL_RULES = 'hk30';
 class OnlineDuel {
   constructor(game) {
     this.game = game;
@@ -11259,7 +11299,7 @@ class OnlineDuel {
       const url = new URL(location.href);
       url.search='';
       const route=$('netRoute').value;
-      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk29');
+      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk30');
       url.hash=(route==='relay'?'room':route)+'='+$('netCode').value;
       try {
         await navigator.clipboard.writeText(url.href);
@@ -11880,6 +11920,8 @@ class OnlineDuel {
     },1000);
   }
   select(mode) {
+    this.drawn=false;
+    if(this.game.features)this.game.features.flags=0;
     if (!['1v1_pvp','3v3_pvp'].includes(mode)) throw Error();
     this.connected = true;
     this.game.arena?.resetSeries();
@@ -11917,7 +11959,7 @@ class OnlineDuel {
   }
   share() {
     const [squad,scrolls,summons] = this.lineup(this.guest ? 'p2' : 'p1');
-    this.conn.send(['pick',squad,scrolls[0],summons,scrolls,[DUEL_RULES,this.game.stageId,this.game.arena?.best||1]]);
+    this.conn.send(['pick',squad,scrolls[0],summons,scrolls,[DUEL_RULES,this.game.stageId,this.game.arena?.best||1,this.game.features?.flags||0]]);
     this.label();
   }
   withdraw(){
@@ -11926,7 +11968,7 @@ class OnlineDuel {
     this.unlockSelection();
   }
   unlockSelection(){
-    this.locked=this.otherReady=false;this.loadedKey=null;
+    this.drawn=false;this.locked=this.otherReady=false;this.loadedKey=null;
     this.cols[this.guest?1:0].inert=false;
     $('btnStartDuel').disabled=false;
     $('btnStartDuel').textContent='准备就绪';
@@ -11950,6 +11992,12 @@ class OnlineDuel {
   }
   begin() {
     if (!this.locked || !this.otherReady || this.game.screen !== 'select' || !this.assetsReady()) return;
+    if(!this.drawn&&this.game.features?.flags){
+      this.drawn=true;
+      this.game.features.draw(this.roomRevision);
+      this.game.ui._renderSelectScreen(this.game);
+      if(!this.assetsReady())return;
+    }
     const key = this.matchKey();
     if (this.guest) {
       if(this.loadedKey===key)return;
@@ -12002,7 +12050,7 @@ class OnlineDuel {
   rematch(draft=false) {
     if (!this.conn?.open || this.recovering || this.wantsAgain || !this.game.match.matchOver) return;
     this.wantsAgain = true;
-    this.redraft=!!draft;
+    this.redraft=!!draft||!!this.game.features?.flags;
     $('btnResultSelect').disabled=true;
     $('btnResultRematch').disabled = true;
     $('btnResultRematch').textContent = '等待好友确认';
@@ -12169,6 +12217,10 @@ class OnlineDuel {
   }
   receive([op,a,b,c,d,e], fromP2p = false) {
     const g = this.game;
+    if(op==='ready'&&a==='emote'){
+      if(this.connected)g.features?.receive(b,c);
+      return;
+    }
     if (op === 'bye') return this.fail('好友已离开房间。');
     if (op === 'mode' && this.guest && !this.connected) {
       this.select(a);
@@ -12230,6 +12282,7 @@ class OnlineDuel {
         this.peerRules=e[0];
         if (this.guest){
           g.stageId=e[1];
+          if(g.features)g.features.flags=Number.isInteger(e[3])&&e[3]>=0&&e[3]<=31?e[3]:0;
           if(g.arena&&[1,3,5].includes(e[2]))g.arena.best=e[2];
         }
         const keys = d;
@@ -12701,6 +12754,7 @@ class UIManager {
 
   async restartOffline() {
     const g = this.game, screen = g.screen, match = g.match;
+    if(g.features?.flags && !g.online.connected)g.features.draw(crypto.getRandomValues(new Uint32Array(1))[0]);
     if (await this.prepareBattle() && g.screen === screen && g.match === match && !g.online.connected) g.startMatch();
   }
 
@@ -12718,6 +12772,7 @@ class UIManager {
     $('btnStartDuel')?.addEventListener('click', () => {
       if (!this.assets.battleReport) return this.prepareBattle();
       if (this.game.online.connected) this.game.online.ready();
+      else if(this.game.features?.flags)this.restartOffline();
       else this.game.startMatch();
     });
   }
@@ -13000,7 +13055,7 @@ class UIManager {
 
   // ==================== SELECT SCREEN RENDER ====================
   _renderSelectScreen(game) {
-    $('arenaOpen').textContent=game.arena?.best>1?game.arena.best+'局制':'擂台';
+    $('arenaOpen').textContent=game.features?.flags&&!['training','ranked'].includes(game.mode)?(game.features.flags===16?'镜像':'随机'):game.arena?.best>1?game.arena.best+'局制':'擂台';
     const stages = this.rosterData.stages;
     const picker = document.getElementById('stagePick');
     const showMap = () => {
@@ -13027,10 +13082,17 @@ class UIManager {
       $('selectRankedBadge').classList.toggle('hidden', !isRanked);
       $('selectRankedBadge').textContent = `${rInfo.title} · ${rInfo.score} 分　胜 +100 / 负 −50`;
     }
+    if(isRanked){
+      const practice=game.practiceScore!=null;
+      $('p2RankedTierTitle').textContent=practice?'练习 · '+game.practiceScore+' 分':'系统匹配';
+      if(practice)$('selectRankedBadge').textContent='自定义对手 · 不计分';
+    }
     $('p2SelectNormal')?.classList.toggle('hidden', isRanked);
     $('p2RankedLocked')?.classList.toggle('hidden', !isRanked);
     if ($('p2ColTitle')) $('p2ColTitle').textContent = isRanked ? '排位对手' : game.mode.endsWith('_pvp') ? '2P' : '电脑';
-    if ($('p2ColTip')) $('p2ColTip').textContent = isRanked ? `${rInfo.title} ${rInfo.score}分 · 禁止选角/选秘卷/选通灵` : '纯反应控距拉扯 · 秘卷顶技 · 控资源';
+    if ($('p2ColTip')) $('p2ColTip').textContent = isRanked
+      ? game.practiceScore!=null ? '自定义人机 · 本局不计分' : `${rInfo.title} ${rInfo.score}分 · 系统匹配阵容`
+      : '纯反应控距拉扯 · 秘卷顶技 · 控资源';
     if ($('p2RankedTierSub')) $('p2RankedTierSub').textContent = `战绩　${game.ranked?.wins || 0} 胜　${game.ranked?.losses || 0} 负`;
 
     const renderSquad = (gridId, descId, squadKey) => {
@@ -13041,12 +13103,12 @@ class UIManager {
       const bar = document.createElement('span');
       bar.className = 'slot-target';
       if (game.mode.startsWith('3v3') || (isRanked && squadKey === 'p1Squad')) {
-        bar.textContent = '换位';
+        bar.textContent = '配置';
         squad.forEach((id, i) => {
           const button = document.createElement('button');
           button.type = 'button';
           button.textContent = String(i + 1);
-          button.title = '替换第' + (i + 1) + '位，再点角色。队内角色互换';
+          button.title = '配置第' + (i + 1) + '位的忍者、秘卷与通灵顺序';
           button.setAttribute('aria-label', button.title);
           button.setAttribute('aria-pressed', String(this.replaceSlot[squadKey] === i));
           button.onclick = () => {
@@ -13108,13 +13170,14 @@ class UIManager {
     };
 
     const renderScrolls = (gridId, side) => {
-      const id = game.selection[side + 'Squad'][0];
+      const index=this.replaceSlot[side+'Squad']??0;
+      const id = game.selection[side + 'Squad'][index];
       const lead = this.rosterData.characters.find(c => c.id === id);
       const equipped = game.scrollFor(side, id);
       const grid = $(gridId);
       grid.innerHTML = '';
       const active = this.rosterData.scrolls.find(s => s.key === equipped);
-      grid.previousElementSibling.textContent = '秘卷　' + lead.shortName + ' · ' + active.name + '　' + active.cd + 's';
+      grid.previousElementSibling.textContent = '秘卷　' + (index+1)+'位 '+lead.shortName + ' · ' + active.name + '　' + active.cd + 's';
       for (const item of this.rosterData.scrolls) {
         if (!game.canEquipScroll(id, item.key)) continue;
         const btn = document.createElement('button');
@@ -13144,6 +13207,7 @@ class UIManager {
       const grid = $(gridId);
       grid.innerHTML = '';
       const queue = game.selection[queueField] || [];
+      const slot=this.replaceSlot[queueField.slice(0,2)+'Squad'];
       grid.previousElementSibling.textContent = '通灵　' + queue.map(k =>
         this.rosterData.summons.find(s => s.key === k).name.split('(')[0]).join(' → ') +
         (queue[0] === '蛞蝓' ? ' · 回血10%' : '');
@@ -13151,15 +13215,17 @@ class UIManager {
         const orderIdx = queue.indexOf(item.key);
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = `mini-card ${orderIdx === 0 ? 'selected' : ''} `;
+        btn.className = `mini-card ${orderIdx === (slot??0) ? 'selected' : ''} `;
         const orderBadge = orderIdx >= 0 ? `<span class="slot-order-badge">${orderIdx + 1}</span>` : '';
         btn.innerHTML = `${orderBadge}<img src="${item.icon}" alt="${item.name}"/><div><strong>${item.name}</strong><small>${`${item.cd}s · ${orderIdx < 0 ? "候补" : "第" + (orderIdx + 1) + "只"}`}</small></div>`;
         btn.setAttribute('aria-label', item.name + (orderIdx < 0 ? ' 候补' : ' 第' + (orderIdx + 1) + '只'));
         btn.title = `${item.desc}（每局最多3次，不可重复选择同一通灵兽）`;
         btn.onclick = () => {
-          // Promote clicked summon to slot #1 while keeping all slots strictly distinct!
-          const rest = queue.filter((k) => k !== item.key);
-          const nextQueue = [item.key, ...rest].slice(0, 3);
+          const nextQueue = slot==null ? [item.key, ...queue.filter(k=>k!==item.key)].slice(0,3) : [...queue];
+          if(slot!=null){
+            if(orderIdx>=0)nextQueue[orderIdx]=queue[slot];
+            nextQueue[slot]=item.key;
+          }
           game.selection[queueField] = nextQueue;
           game.selection[keyField] = nextQueue[0];
           this._renderSelectScreen(game);
@@ -13336,8 +13402,8 @@ class UIManager {
     if (inFinisher) return;
 
     if (game.mode === 'ranked') {
-      const r = getRankInfoUi(game.ranked?.score ?? 2400);
-      setText($('roundLabel'), `排位 ${r.title}${r.score} · R${game.match.round}`);
+      const r = getRankInfoUi(game.match.rankedOpp?.score ?? 2400);
+      setText($('roundLabel'), `${game.match.rankedOpp?.practice?'练习':'排位'} ${r.title}${r.score} · R${game.match.round}`);
     } else {
       setText($('roundLabel'), game.mode === 'training' ? '演练模式' : `第 ${game.match.round} 回合`);
     }
@@ -14017,6 +14083,8 @@ function sourceStrike(ch,w,{box,reverse}) {
 
   const release=ch.charId==='kurama' && ch.currentAnim.startsWith('普攻5段')
     ? {breakGrabTag:'九尾抓取',vsGrab:box.vsAir}
+    : ch.charId==='pain' && ch.currentAnim==='一技能3段' && box.dmg===100
+      ? {breakGrabTag:'天引穿刺',vsGrab:box.vsAir}
     : ch.charId==='madara' && ch.currentAnim==='普攻6段'
       ? {breakGrabTag:'解斑普攻抓取',vsGrab:box.vsStand} : {};
   return w.spawnAttackBox({...box,...release, oncePerTarget:ch.charId==='minato' && ch.currentAnim==='普攻6段', label:ch.currentAnim, owner:ch, x:ch.baseX+x, y:ch.baseY+box.y, kbDir, pullX});
@@ -14031,12 +14099,12 @@ const expansionKits = (() => {
       skill('二技能1段', 11, [.3,.57,.87,1.1,1.32], 790, 5, {dash: 7}),
       [6,[.3,1.07,2.4,2.7,6.53]]],
     pain: [
-      skill('一技能1段', 10, [.2,.67], 540, 12, {pull: true}),
+      skill('一技能1段', 15, [], 0, 0),
       skill('二技能1段', 12, [.22], 750, 7, {repel: true}),
       [5,[1.33,6,12.8]]],
     madara: [
-      skill('一技能1段', 12, [.3,.6], 680, 11),
-      skill('二技能1段', 12, [.4,1.57,1.9], 860, 9, {pull: true}),
+      skill('一技能1段', 12, [], 0, 0),
+      skill('二技能1段', 12, [], 0, 0),
       [6,[]]],
     kurama: [
       skill('一技能1段', 9, [.27,.53,.8,1.13], 730, 7),
@@ -14206,12 +14274,87 @@ const expansionKits = (() => {
     fx.animTime=-WORLD.FIXED_DT;
     if(ult)s.finisher=fx;
   }
+  function pullStage(ch,w,stage){
+    const name='万象天引'+stage,key='pain:'+name,act=ch.kitState.action,dir=ch.facing;
+    const fx=w.spawnEffect({owner:ch,animName:name,unitySceneKey:key,timeline:w.getVfxTimeline(key),
+      x:ch.baseX,y:ch.baseY,facing:dir,
+      onEvent(f,anim,n,world){
+        if(ch.hitState!=='无'||ch.kitState.action!==act){f.alive=false;return;}
+        const label=act.move.anim;
+        const hit=impactFromClip(world,f,n,label);
+        if(hit){act.contacts.push(hit.hitTargets);return;}
+        if(stage===3 && n===2){
+          const grab=world.spawnGrabBox({owner:ch,ownerVfx:f,label,x:f.x+dir*3,y:f.y,
+            w:9,h:2.2,airRange:[0,7],duration:.15,oncePerTarget:true,followType:'不跟随',
+            dmg:0,power:2,orbType:'一技能',canGrabGround:true,grabTag:'天引穿刺',
+            breakGrabTag:'天引',grabEff:'固定抓取',grabAnim:'抓取受击1',grabOffsetX:-1.5*dir,
+            grabHeight:1,grabTime:1.55,kbDir:1});
+          act.contacts.push(grab.hitTargets);
+        }
+        if(stage===1 && n===2 || stage===2 && (n===1||n===3)){
+          const first=stage===1,slam=n===3;
+          const grab=world.spawnGrabBox({owner:ch,ownerVfx:f,label,x:f.x+dir*(first?2.77:4.6),y:f.y,
+            w:first?8:11,h:2.2,airRange:[0,7],duration:.2,oncePerTarget:true,followType:'不跟随',
+            dmg:first?250:slam?150:70,power:2,orbType:'一技能',canGrabGround:true,
+            grabTag:'天引',breakGrabTag:'天引',grabEff:'固定抓取',grabAnim:slam?'空中受击1':'抓取受击1',
+            grabHeight:first?1:slam?.1:5,grabTime:first?.42:slam?.25:.45,kbDir:1,shakeType:'单次',shakeParam:slam?3:1});
+          act.contacts.push(grab.hitTargets);
+        }
+      }
+    });
+    fx.animTime=-WORLD.FIXED_DT;
+  }
+  function fieldEffect(ch,w,name,offset,label,free=false){
+    const key='madara:'+name,dir=ch.facing,s=ch.kitState;
+    const dragon=name==='解斑木龙',fire=name==='一技能火'||name==='一技能强化火';
+    const fx=w.spawnEffect({owner:ch,animName:name,unitySceneKey:key,timeline:w.getVfxTimeline(key),
+      x:clamp(ch.baseX+dir*offset,WORLD.MAP_X_MIN,WORLD.MAP_X_MAX),y:ch.baseY,facing:dir,
+      onEvent(f,anim,n,world){
+        if(fire && n===1){
+          const last=f.timeline.boxes[4];
+          Object.assign(s,{fire:4,fireX:f.x+dir*last.x,fireY:f.y,fireWidth:last.w});
+        }
+        if(dragon && !anim.endsWith('2段')){
+          const b=f.timeline.boxes[n];
+          if(b&&!f.ignited&&s.fire>0&&Math.abs(f.y-s.fireY)<=2&&
+             Math.abs(f.x+dir*b.x-s.fireX)<=(s.fireWidth+b.w)/2){
+            s.fire=0;f.ignited=true;
+            f.animName='解斑火木龙';f.unitySceneKey='madara:'+f.animName;
+            f.timeline=world.getVfxTimeline(f.unitySceneKey);
+          }
+          if(n===5&&free){
+            const next=f.animName+'2段',scene='madara:'+next;
+            f.x=clamp(f.x+dir*7,WORLD.MAP_X_MIN,WORLD.MAP_X_MAX);
+            f.switchStage(next,0,world.getVfxTimeline(scene),null,scene);
+            return;
+          }
+        }else if(dragon && n>=3 && n<=5){
+          const tag='解斑木龙2段抓取';
+          world.spawnGrabBox({owner:ch,ownerVfx:f,label,x:f.x,y:f.y,w:16,h:2,airRange:[0,10],
+            followType:'不跟随',duration:.15,oncePerTarget:true,dmg:n===5?100:50,power:2,orbType:'二技能',
+            canGrabGround:true,grabTag:tag,breakGrabTag:tag,grabEff:'固定抓取',grabHeight:n===4?.1:1.5,
+            grabTime:n===5?f.timeline.duration-f.animTime-.45:.25,grabAnim:'抓取受击1',kbDir:1});
+        }
+        impactFromClip(world,f,n,label);
+      }
+    });
+    fx.animTime=-WORLD.FIXED_DT;
+  }
   function madaraEvent(ch,name,code,w){
     if(ch.hitState!=='无'||ch.attackState!==name)return;
     if(name==='奥义'){
       if(code===3)enterSusano(ch);
       if(code===4 && ch.kitState.susano)ch.endAttack();
       if(code===5 && ch.kitState.action?.finish)madaraEffect(ch,w,'奥义特效');
+    }
+    if(name==='一技能1段' && code===3)fieldEffect(ch,w,'一技能火',5.5,name);
+    if(name==='一技能长按'){
+      if(code===2)fieldEffect(ch,w,'一技能分身',0,name);
+      if(code===3)fieldEffect(ch,w,'一技能强化火',5.5,name);
+    }
+    if(code===2 && (name==='二技能1段'||name==='二技能2段')){
+      const free=name==='二技能2段';
+      fieldEffect(ch,w,'解斑木龙',free?5:1,name,free);
     }
     if(name==='一技能2段' && code===3)madaraEffect(ch,w,'一技能火风');
     if(name==='普攻5段' && code===3){
@@ -14232,6 +14375,15 @@ const expansionKits = (() => {
       return followFox(ch,w,slot===1?3:2);
     if (id!=='kurama' && ctx.justPressed && canFollow(ch,w,slot)) {
       begin(ch,w,move.follow,type,ch.config.audio.a3);
+      return true;
+    }
+    if(id==='pain' && slot===1 && ctx.justPressed && (ch.s1Stage2Timer>0||ch.s1Stage3Timer>0) &&
+       (ch.attackState==='无'||ch.cancel.s1)){
+      const third=ch.s1Stage3Timer>0;
+      ch.land();
+      ch.s1Stage2Timer=0;ch.s1Stage3Timer=third?0:3;
+      ch.setCooldown(type,third?12:15);
+      begin(ch,w,clip(third?'一技能3段':'一技能2段'),type,ch.config.audio.s1);
       return true;
     }
     if(id==='madara' && slot===1 && !s.susano && ch.s1Stage2Timer>0 && ctx.justPressed &&
@@ -14261,7 +14413,7 @@ const expansionKits = (() => {
     }
     if(id==='kurama' && slot===2 && air)
       move=skill('二技能空中',10,[.21,.46],510,6,{dash:7});
-    if(id==='madara' && slot===1 && !s.susano)ch.s1Stage2Timer=3;
+    if((id==='pain'||id==='madara'&&!s.susano)&&slot===1)ch.s1Stage2Timer=3;
     if(id==='madara' && s.susano)
       move=slot===1?skill('一技能1段（须佐）',10,[.36,.72,1.1],960,15):
         skill('二技能1段（须佐）',13,[.25,.55],1050,9,{repel:true});
@@ -14475,12 +14627,20 @@ const expansionKits = (() => {
       }
     }
     if (id==='pain'){
-      if(name==='一技能1段' && a.confirmed && valid(foe) && t>=.43 && foe.hitState==='僵直'){
-        foe.grabFollow(ch,null,'抓取受击1',1.25,'天引',ch.facing,2*ch.facing,2);
-        if(foe.hitState==='抓取' && foe.followGrabOwner===ch)return next(skill('一技能2段',0,[.86],270,6,{breakTag:'天引'}));
+      if(a.type==='一技能' && slide && (name==='一技能1段'||name==='一技能2段')){
+        a.shortcut=true;input.consume('attack');
       }
-      if(name==='一技能2段' && hold && hit && foe.hitState==='浮空')return next(clip('一技能3段'));
-      if(name==='一技能3段' && a.confirmed && hold && t>1.91 && valid(foe) && foe.hitState==='浮空')
+      if(name==='一技能1段' && (hold||a.shortcut) && hit && t>=.46 &&
+         (foe.hitState==='抓取'&&foe.grabTag==='天引'||foe.hitState==='僵直'||foe.hitState==='浮空')){
+        ch.s1Stage2Timer=0;ch.s1Stage3Timer=a.shortcut?0:3;
+        ch.setCooldown('一技能',a.shortcut?12:15);
+        return next(clip(a.shortcut?'一技能3段':'一技能2段'));
+      }
+      if(name==='一技能2段' && (hold||a.shortcut) && hit && t>=1.12 && foe.hitState==='抓取'&&foe.grabTag==='天引'){
+        ch.s1Stage3Timer=0;ch.setCooldown('一技能',12);
+        return next(clip('一技能3段'));
+      }
+      if(name==='一技能3段' && hit && hold && t>1.91 && foe.hitState==='浮空')
         return next(skill('一技能4段',0,[.63],350,9,{pull:true}));
       if(name==='二技能1段' && !a.index && (slide || hold && t>=.19)){
         const tag=a.breakTag;
@@ -14511,13 +14671,13 @@ const expansionKits = (() => {
       }
       if(a.jumped && ch.airHeight>.1 && ch.cd.s2<=0)ch.cancel.s2=true;
     }
-    if(id==='madara' && name==='一技能1段' && !a.index && slide){
+    if(id==='madara' && name==='一技能1段' && t<.30 && slide){
       ch.s1Stage2Timer=0;
       ch.setCooldown('一技能',12);
-      return next(skill('一技能长按',0,[.39,.66,.95],850,14));
+      return next(clip('一技能长按'));
     }
-    if(id==='madara' && name==='二技能1段' && !a.index && hold && t>=.25)
-      return next(skill('二技能2段',0,[.23,.59],920,12,{pull:true}));
+    if(id==='madara' && name==='二技能1段' && !a.riding && hold && t>=.25-1e-5)
+      return next(clip('二技能2段'));
     if(id==='madara' && name==='二技能1段' && !a.riding && t>=.26){
       a.riding=true;
       ch.jump(4,15,10);
@@ -14574,16 +14734,6 @@ const expansionKits = (() => {
         ch.baseX+=Math.min(move.dash,d-2)*ch.facing;
       }
     }
-    if(ch.charId==='madara' && type==='二技能' && !index && !ch.kitState.susano){
-      const s=ch.kitState;
-      if(s.fire>0 && Math.abs(ch.baseY-s.fireY)<=2 && Math.abs(ch.baseX+5.4*ch.facing-s.fireX)<=(12+s.fireWidth)/2){
-        s.fire=0;
-        act.ignited=true;
-      }
-    }
-    if(ch.charId==='madara'&&type==='一技能'&&!ch.kitState.boost){
-      Object.assign(ch.kitState,{fire:4,fireX:ch.baseX+ch.facing*move.reach*.45,fireY:ch.baseY,fireWidth:move.reach});
-    }
     const dir=ch.facing;
     const offset=move.repel?0:move.reach*.45;
     const ceiling=type==='组合技'&&index>1?25:10;
@@ -14603,7 +14753,7 @@ const expansionKits = (() => {
       breakGrabTag:act.breakTag||move.breakTag||'',vsGrab:lift?launch:{eff:'僵直',param:.65,anim:'地面受击1'},
       owner:ch,label:ch.currentAnim,x,y:ch.baseY,
       w:width,h:ult?4:move.repel?3:2,airRange:[0,ceiling],duration:.075,
-      dmg:Math.round((act.ignited?1080:move.damage)/move.times.length),orbType:type==='组合技'?'暂无':type,power:ult?3:basic?0:1,
+      dmg:Math.round(move.damage/move.times.length),orbType:type==='组合技'?'暂无':type,power:ult?3:basic?0:1,
       vsStand:lift?launch:{eff:'僵直',param:ult ? .95 : .68,anim:'地面受击1'},vsAir:launch,vsGround:launch,
       pullEff:move.pull?'水平吸附':'暂无',pullX:(2-offset)*dir,pullTime:.4,pullSpd:30,
       kbEff:move.repel?'水平击退':'暂无',kbDir:move.repel && enemy ? (Math.sign(enemy.baseX-ch.baseX)||dir)*dir : 1,kbSpd:24,kbDrag:36,
@@ -14687,6 +14837,8 @@ const expansionKits = (() => {
   const kit = {
     onAnimEvent(ch,name,code,w){
       if(ch.charId==='madara')madaraEvent(ch,name,code,w);
+      if(ch.charId==='pain' && code===0 && /^一技能[123]段$/.test(name) && ch.attackState===name)
+        pullStage(ch,w,Number(name[3]));
       if(ch.charId==='pain' && name==='二技能3段' && code===1){
         w.spawnGrabBox({owner:ch,label:name,x:ch.baseX+.3*ch.facing,y:ch.baseY,w:9,h:1.5,
           followType:'跟随底座',airRange:[0,10],duration:.1,dmg:100,power:2,orbType:'二技能',
@@ -14845,6 +14997,10 @@ const expansionKits = (() => {
       const state=ch.kitState;
       if(ch.charId==='jiraiya')updatePartner(ch,w,dt);
       if(ch.charId==='madara')tickMadara(ch,w,dt);
+      if(ch.charId==='pain'){
+        ch.yellowSecs.s1=ch.s1Stage3Timer||ch.s1Stage2Timer;
+        ch.yellowBars.s1=ch.yellowSecs.s1/3;
+      }
       if(!ch.isFrozen)for(const k of ['markTime','follow','lock','fire'])state[k]=Math.max(0,state[k]-dt);
       if(ch.charId==='minato' && !ch.isFrozen){
         const m=state.kunaiTarget;
@@ -14945,7 +15101,7 @@ const drills={
  taka_sasuke:[['一技滑攻','U J12','滑普攻'],['插刀接雷球','I I60 I160','雷球'],['组合快捷键','H','组合技']],
  jf_naruto:[['分身三拳','U U25 U50','攻击3'],['换位追击','U J26/8 I92','二技能1段'],['长按螺旋丸','I0/45','二技能长按']],
  minato:[['飞雷神标记','U','标记'],['高跳接空中丸','U0/25 I75/26','盖帽'],['插标后二技能滑普攻','U0/25 I75 J81','二技能1段']],
- pain:[['长按吸抓','U0/275','一技能4段'],['四段抓取','J0/185','普攻4段'],['持续神罗','I0/90','二技能2段']],
+ pain:[['长按吸抓','U0/275','一技能4段'],['天引三段','U U60 U163','一技能3段'],['四段抓取','J0/185','普攻4段'],['持续神罗','I0/90','二技能2段']],
  madara:[['火海木龙','U I64/50','二技能2段'],['木龙下砸','I O35','组合技'],['火遁接风卷','U U65','一技能2段']],
  kurama:[['四段抓取','J0/190','普攻4段'],['尾兽玉','I U23','组合技二'],['子技追击','I Q23','子技能一']],
  lee:[['百裂拳接膝击','U U33 U72','一技能3段'],['三连踢','Q Q18 Q42','三技能3段'],['表莲华','U I4 Q8','奥义']],
@@ -15163,6 +15319,7 @@ class Arena {
    if(o.locked)this.button('撤回准备',()=>{o.withdraw();this.close()});
    return;
   }
+  g.features?.randomMenu(side);
   const p=this.lineup(side),names=ids=>ids.map(id=>r.characters.find(x=>x.id===id)?.name||'?').join(' / ');
   if(!o.guest){
    if(!['ranked','training'].includes(g.mode))for(const n of [1,3,5])this.button((this.best===n?'◆ ':'')+({1:'单场',3:'三局两胜',5:'五局三胜'})[n],()=>{
@@ -15506,7 +15663,7 @@ class GameController {
     }
     chars.length = 3;
     // AI IS allowed to use duplicate summons (max 3 uses per match!)
-    const pool = this.ranked.score >= 2900
+    const pool = (this.practiceScore??this.ranked.score) >= 2900
       ? ['熊猫', '鲨鱼', '大象', '蛤蟆仙人', '贝壳']
       : ['熊猫', '大象', '贝壳', '熊猫'];
     const aiSummons = [
@@ -15515,7 +15672,7 @@ class GameController {
       pool[Math.floor(Math.random() * pool.length)],
     ];
     // Per-character scrolls: White Mask ALWAYS fixed to 宇智波反弹 ('反')!
-    const nonWmScrolls = this.ranked.score >= 2900 ? ['霸体', '散', '豪火矢', '风杀阵', '八连臭火'] : ['霸体', '散', '八连臭火'];
+    const nonWmScrolls = (this.practiceScore??this.ranked.score) >= 2900 ? ['霸体', '散', '豪火矢', '风杀阵', '八连臭火'] : ['霸体', '散', '八连臭火'];
     const aiScrolls = chars.map((cid) =>
       cid === 'white_mask' ? '反' : nonWmScrolls[Math.floor(Math.random() * nonWmScrolls.length)]
     );
@@ -15527,7 +15684,7 @@ class GameController {
     if (!this.pendingRanked) {
       const opponent = this._generateRankedOpponent();
       this.pendingRanked = Object.freeze({
-        score: this.ranked.score, squad: Object.freeze(opponent.squad),
+        score: this.practiceScore??this.ranked.score, practice:this.practiceScore!=null, squad: Object.freeze(opponent.squad),
         scrolls: Object.freeze(opponent.scrolls), summonQueue: Object.freeze(opponent.summonQueue)
       });
     }
@@ -15712,6 +15869,8 @@ class GameController {
   }
 
   goTitle() {
+    this.practiceScore=null;
+    if(this.features)this.features.flags=0;
     if(this.arena){this.arena.resetSeries();this.arena.queue=null;this.arena.close()}
     this.releaseBattle();
     this.pendingRanked = null;
@@ -15736,6 +15895,7 @@ class GameController {
 
   startMatch(mode = null) {
     this.arena?.stop();
+    this.features?.reset();
     if (mode) this.mode = mode;
     this.normalizeSelection();
     const rankedOpp = this.prepareOpponent();
@@ -15816,9 +15976,9 @@ class GameController {
       : this.selection.p2SummonQueue;
 
     // Secret Ranked AI high-score perks: 2900+ CD -1s; 3900+ zero ult recovery & all skills ground-sweep!
-    const rankedCdBonus = isRanked && this.ranked.score >= 2900 ? 1.0 : 0.0;
-    const rankedUltNoRecovery = isRanked && this.ranked.score >= 3900;
-    const rankedSkillGroundSweep = isRanked && this.ranked.score >= 3900;
+    const rankedCdBonus = isRanked && this.match.rankedOpp.score >= 2900 ? 1.0 : 0.0;
+    const rankedUltNoRecovery = isRanked && this.match.rankedOpp.score >= 3900;
+    const rankedSkillGroundSweep = isRanked && this.match.rankedOpp.score >= 3900;
 
     this.p1 = new CharacterEntity({
       slot: 'p1',
@@ -16059,7 +16219,7 @@ class GameController {
       }
     }
 
-    if (this.mode === 'ranked' && winnerSlot!=='draw') {
+    if (this.mode === 'ranked' && !this.match.rankedOpp?.practice && winnerSlot!=='draw') {
       const oldScore = this.ranked.score;
       const won = winnerSlot === 'p1';
       const delta = won ? 100 : -50;
@@ -16182,6 +16342,146 @@ class GameController {
 }
 
 
+  /* ===== src/duel-features.js ===== */
+class DuelFeatures {
+  constructor(g){
+    this.g=g;
+    this.flags=0;
+    this.faces=['( •̀ᴗ•́ )و 加油','(≧▽≦) 漂亮','(￣▽￣)ゞ 承让','(⊙o⊙) 哇','(╥﹏╥) 痛','( •̀ω•́ ) 再来'];
+    const saved=g.arena.read('faces',[]);
+    this.binds=Array.isArray(saved)&&saved.length===6&&new Set(saved).size===6&&saved.every(i=>Number.isInteger(i)&&this.faces[i])?saved:[0,1,2,3,4,5];
+    this.muted=g.arena.read('muteFaces',false)===true;
+    this.hud=$('duelFaces');
+    this.menu=$('faceMenu');
+    this.hud.onpointerdown=e=>e.stopPropagation();
+    $('faceToggle').onclick=()=>this.toggle();
+    $('rankPractice').onclick=()=>this.rankMenu();
+    window.addEventListener('keydown',e=>{
+      if(!this.active()||e.repeat||e.ctrlKey||e.metaKey||e.altKey||e.target.closest?.('input,textarea,select,[contenteditable]'))return;
+      if(Object.values(g.input.keybinds).some(keys=>Object.values(keys).includes(e.code)))return;
+      if(e.code==='KeyT')this.toggle();
+      else if(/^Digit[1-6]$/.test(e.code))this.choose(Number(e.code[5])-1);
+      else return;
+      e.preventDefault();e.stopImmediatePropagation();
+    },true);
+  }
+  rankMenu(){
+    const g=this.g,a=g.arena,score=g.practiceScore??g.ranked.score;
+    const set=value=>{
+      if(g.screen!=='select'||g.mode!=='ranked')return;
+      g.practiceScore=value;g.pendingRanked=null;
+      g.ui._renderSelectScreen(g);
+      if(value==null)a.close();else this.rankMenu();
+    };
+    a.panel('人机段位 · '+score+' 分','自定义对局不计分，不影响战绩和连胜。');
+    for(const n of [1200,2000,2400,3200])a.button(n+' 分',()=>set(n));
+    a.line('微调对手强度');
+    for(const n of [-500,-100,100,500])a.button((n>0?'+':'')+n,()=>set(clamp(score+n,0,4000)));
+    a.line(g.practiceScore==null?'当前按排位分匹配':'练习对手 · '+getRankInfoUi(score).title);
+    a.button('恢复排位计分',()=>set(null));
+    a.button('用此分数练习',()=>{set(score);a.close()});
+  }
+  randomMenu(side){
+    const g=this.g,a=g.arena,o=g.online;
+    if(['ranked','training'].includes(g.mode))return;
+    const flags=this.flags,guest=o.connected&&o.guest;
+    a.line('随机大战 · '+(guest?'跟随房主':o.connected?'双方准备后抽取':'开战时抽取')+'，镜像让双方使用同一套阵容。');
+    const button=(name,value,on)=>{
+      const el=a.button((on?'✓ ':'')+name,()=>{
+        if(o.connected&&(o.guest||o.locked||o.otherReady))return;
+        this.flags=value;
+        if(o.connected)o.share();
+        g.ui._renderSelectScreen(g);a.setup(side);
+      });
+      el.disabled=guest;el.setAttribute('aria-pressed',String(on));
+    };
+    button('全随机',15,flags===15);
+    ['忍者','秘卷','通灵','地图','镜像'].forEach((name,i)=>button(name,flags^(1<<i),!!(flags&(1<<i))));
+    button('取消随机',0,!flags);
+  }
+  draw(seed){
+    if(!this.flags||['training','ranked'].includes(this.g.mode))return false;
+    const g=this.g,s=g.selection,r=g.rosterData,mask=this.flags;
+    let state=(seed^0xa53ca00d)>>>0;
+    const pick=list=>{
+      state=(Math.imul(state,1664525)+1013904223)>>>0;
+      return list.splice(Math.floor(state/4294967296*list.length),1)[0];
+    };
+    const three=(list,key)=>{
+      const pool=list.map(x=>x[key]);
+      return [pick(pool),pick(pool),pick(pool)];
+    };
+    if(mask&8)g.stageId=pick([...r.stages]).id;
+    for(const side of ['p1','p2']){
+      const mirror=side==='p2'&&(mask&16);
+      const prior=s[side+'Squad'].map(id=>g.scrollFor(side,id));
+      const ids=s[side+'Squad']=mirror?[...s.p1Squad]:mask&1?three(r.characters,'id'):s[side+'Squad'];
+      ids.forEach((id,i)=>{
+        const choices=r.scrolls.filter(item=>g.canEquipScroll(id,item.key));
+        s[side+'Scrolls'][id]=mirror?g.scrollFor('p1',id):mask&2?pick(choices).key:
+          g.canEquipScroll(id,prior[i])?prior[i]:choices[0].key;
+      });
+      s[side+'SummonQueue']=mirror?[...s.p1SummonQueue]:mask&4?three(r.summons,'key'):s[side+'SummonQueue'];
+      s[side+'SummonKey']=s[side+'SummonQueue'][0];
+    }
+    g.normalizeSelection();
+    return true;
+  }
+  reset(){
+    this.menu.hidden=true;this.swap=null;
+    this.hud.querySelectorAll('.faceBubble').forEach(el=>el.remove());
+    this.sent=this.received=-Infinity;
+  }
+  active(){
+    const g=this.g;
+    return g.screen==='battle'&&g.online.connected&&!g.paused&&!g.match.matchOver&&$('arenaPanel').hidden;
+  }
+  toggle(){
+    if(!this.active())return;
+    this.swap=null;this.menu.hidden=!this.menu.hidden;
+    if(!this.menu.hidden)this.render();
+  }
+  render(){
+    const add=(label,fn)=>{
+      const b=document.createElement('button');b.textContent=label;b.onclick=fn;this.menu.append(b);
+    };
+    this.menu.replaceChildren();
+    this.binds.forEach((id,i)=>add((i+1)+' '+this.faces[id],()=>this.choose(i)));
+    add(this.swap==null?'换快捷键':this.swap<0?'选一个表情':'选择新位置',()=>{this.swap=this.swap==null?-1:null;this.render()});
+    add(this.muted?'接收表情':'屏蔽对方',()=>{
+      this.muted=!this.muted;this.g.arena.save('muteFaces',this.muted);this.render();
+      this.hud.querySelector('.remote')?.remove();
+    });
+  }
+  choose(i){
+    if(!this.active())return;
+    if(this.swap!=null){
+      if(this.swap===-1)this.swap=i;
+      else {
+        const j=this.swap;
+        [this.binds[i],this.binds[j]]=[this.binds[j],this.binds[i]];
+        this.g.arena.save('faces',this.binds);this.swap=null;
+      }
+      this.render();return;
+    }
+    const o=this.g.online,id=this.binds[i];
+    if(!o.conn?.open||o.recovering||performance.now()-this.sent<2000)return;
+    o.conn.send(['ready','emote',o.matchGen,id]);
+    this.sent=performance.now();this.menu.hidden=true;this.bubble(id,false);
+  }
+  receive(gen,id){
+    if(!this.active()||gen!==this.g.online.matchGen||this.muted||!Number.isInteger(id)||!this.faces[id]||performance.now()-this.received<2000)return;
+    this.received=performance.now();this.bubble(id,true);
+  }
+  bubble(id,remote){
+    const el=document.createElement('span'),side=this.g.online.guest!==remote?'p2':'p1';
+    el.className='faceBubble '+side+(remote?' remote':'');
+    el.textContent=this.faces[id];this.hud.append(el);
+    setTimeout(()=>el.remove(),1800);
+  }
+}
+
+
   /* ===== src/main.js ===== */
 /* src/main.js */
 
@@ -16249,6 +16549,7 @@ async function boot() {
     ui.attachGame(game);
     game.online = new OnlineDuel(game);
     game.arena=new Arena(game);
+    game.features=new DuelFeatures(game);
     game.start();
     game.online.openInvite();
 

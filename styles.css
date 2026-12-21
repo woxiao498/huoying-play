@@ -1570,3 +1570,16 @@ body.arenaLeft .skill-wheel{scale:calc(-1 * var(--arena-scale,1)) var(--arena-sc
 body.arenaLeft.mobile-compact .skill-wheel{left:calc(2% - 32px)}
 body.arenaLeft .wheel-btn{scale:-1 1}
 body.arenaLeft.mobile-compact .training-dock{left:56%}
+
+/* The touch button lives inside the rotating HUD. Never cover the movement pad. */
+#duelFaces{display:none;position:absolute;inset:0;pointer-events:none;z-index:40}
+.netplay #duelFaces{display:block}
+#duelFaces button,.faceBubble{background:#21181bed;border:1px solid #e6b965;color:#ffedcc;font:bold clamp(11px,1.2vw,16px) system-ui;border-radius:6px;padding:5px 9px}
+#faceToggle{position:absolute;top:19%;left:50%;transform:translateX(-50%);opacity:.86}
+#faceMenu:not([hidden]){display:grid;grid-template-columns:1fr 1fr;gap:4px;position:absolute;top:29%;left:50%;transform:translateX(-50%);padding:7px;background:#160f12d9;border-radius:9px;pointer-events:auto}
+#faceMenu button{white-space:nowrap;min-height:30px}
+#faceMenu button:active,#arenaContent button[aria-pressed=true]{background:#862825;color:white}
+.faceBubble{position:absolute;top:21%;font-size:clamp(13px,1.7vw,21px)}
+.faceBubble.p1{left:12%}
+.faceBubble.p2{right:12%}
+#rankPractice{align-self:center;flex-shrink:0}
