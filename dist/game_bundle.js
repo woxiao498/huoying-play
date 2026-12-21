@@ -11259,7 +11259,7 @@ class OnlineDuel {
       const url = new URL(location.href);
       url.search='';
       const route=$('netRoute').value;
-      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk27');
+      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk28');
       url.hash=(route==='relay'?'room':route)+'='+$('netCode').value;
       try {
         await navigator.clipboard.writeText(url.href);
@@ -11643,7 +11643,7 @@ class OnlineDuel {
         peer.retry=setTimeout(race,Math.min(5000,800*++retries));
       };
       const launch=(ep,start,count)=>{
-        const digits=String(Number(code)%count+start).padStart(8,'0');
+        const digits=String((Number(code)+retries)%count+start).padStart(8,'0');
         let ws;
         try { ws=new WebSocket(ep+'/v3/'+roomId(digits)+'/host'); } catch { return; }
         candidates.add(ws);
@@ -11653,7 +11653,7 @@ class OnlineDuel {
           if(!active())return;
           candidates.delete(ws);
           if(!candidates.size){
-            if(onlyHK)return fail(explain());
+            if(onlyHK)return retries ? fail(explain()) : retry();
             if(peer.backupTimer)return backups();
             retry();
           }
@@ -11680,9 +11680,15 @@ class OnlineDuel {
         launch(this.endpoint,0,30000000);
         if(!candidates.size)fail('浏览器无法启动 WebSocket，请用系统浏览器打开。');
       };
-      peer.raceTimer=setTimeout(onlyHK?()=>fail(explain()):retry,onlyHK?12000:30000);
+      // A second HK-only handshake shares the original 12 s budget. Use a
+      // fresh, still unpublished code if the first acknowledgement was lost.
+      if(onlyHK){
+        const remaining=12000-(Date.now()-this.last);
+        if(remaining<=0)return fail(explain());
+        peer.raceTimer=setTimeout(retries?()=>fail(explain()):retry,retries?remaining:5000);
+      }else peer.raceTimer=setTimeout(retry,30000);
       if(this.hkEndpoint){
-        $('netStatus').textContent='正在连接中国香港…';
+        $('netStatus').textContent=retries?'正在重新连接中国香港…':'正在连接中国香港…';
         launch(this.hkEndpoint,30000000,20000000);
         if(onlyHK){if(!candidates.size)fail(explain());return}
         if(candidates.size){peer.backupTimer=setTimeout(backups,800);return}
