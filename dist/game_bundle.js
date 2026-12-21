@@ -10770,7 +10770,7 @@ class GameRenderer {
 
 
   /* ===== src/phone-duel.js ===== */
-// Pair an ordered data channel without a signaling server or public ICE servers.
+// LAN play via room code or offline QR pairing. No STUN or TURN.
 class PhoneDuel {
   constructor(duel,mode) {
     this.duel=duel;
@@ -10790,15 +10790,109 @@ class PhoneDuel {
   destroy(){
     this.closed=true;
     clearTimeout(this.timer);
+    this.closeRoom();
     this.channel?.close();
     this.pc?.close();
   }
   fail(message){
     if(this.active()) this.duel.fail(message);
   }
-  async begin(){
+  // Only pairing goes through the existing room service. A match always
+  // uses the ordered, host-candidate-only data channel shared with QR pairing.
+  closeRoom(){
+    const socket=this.roomSocket;
+    if(!socket)return;
+    this.roomSocket=null;
+    socket.onmessage=socket.onopen=socket.onclose=null;
+    if(socket.readyState===1 && this.registered)socket.send('["bye"]');
+    socket.close();
+  }
+  openRoom(code){
+    const host=!!this.mode;
+    const status=$('netStatus');
+    // Use a distinct ID from typing the same eight digits on the public route.
+    const id=(0xa0000000+Number(code)).toString(16);
+    const socket=this.roomSocket=new WebSocket(this.duel.endpoint+'/v3/'+id+'/'+(host?'host':'guest'));
+    const active=()=>this.active() && this.roomSocket===socket && this.channel?.readyState!=='open';
+    const timeout=(ms,message)=>{
+      clearTimeout(this.timer);
+      this.timer=setTimeout(()=>this.fail(message),ms);
+    };
+    const unavailable='配对服务连接失败，请联网重试或改用「局域网互扫」。';
+    const blocked='直连失败，请连同一 Wi-Fi 或热点，或改用新加坡线路。';
+    status.textContent=host?'正在创建局域网房间…':'正在核对房间码…';
+    timeout(15000,unavailable);
+    socket.onopen=()=>{
+      if(!active())return;
+      const token=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
+      socket.send(JSON.stringify(['hello',token,false,'p2p']));
+    };
+    socket.onclose=()=>{if(active())this.fail(this.paired?blocked:unavailable)};
+    socket.onmessage=async event=>{
+      if(!active())return;
+      try{
+        const [op,kind,sdp]=JSON.parse(event.data);
+        if(op==='error'){
+          return this.fail(kind==='busy'?'房间已满或房间码被占用。':'房间不存在或已关闭，请核对线路和房间码。');
+        }
+        if(op==='created' && host && !this.registered){
+          this.registered=true;
+          $('netCode').value=code;
+          $('netInvite').hidden=location.protocol!=='https:';
+          status.textContent='房间码 '+code+' · 等待同一网络的好友加入';
+          timeout(300000,'等待已满 5 分钟，请重新建房。');
+          return;
+        }
+        if(op==='paired' && kind==='sig' && !this.paired){
+          this.registered=this.paired=true;
+          $('netInvite').hidden=true;
+          status.textContent='好友已加入，正在建立局域网直连…';
+          timeout(20000,blocked);
+          if(host)await this.describe();
+          return;
+        }
+        if(op==='bye'||op==='lost')return this.fail('房间已关闭或好友已离开，请重新建房。');
+        if(!this.paired || op!=='sig' || kind!==(host?'lan-answer':'lan-offer') || this.busy)
+          return this.fail('请双方选择「手机局域网 · 房间码」后重新建房。');
+        this.busy=true;
+        await this.setRemote(sdp);
+        if(active() && !host)await this.describe();
+      }catch{if(active())this.fail(blocked)}
+    };
+  }
+  async setRemote(sdp){
+    if(typeof sdp!=='string'||sdp.length>12000||!/^m=application /m.test(sdp)||/^m=(?!application )/m.test(sdp))throw Error();
+    if(this.byCode){
+      const candidates=sdp.split(/\r?\n/).filter(l=>l.startsWith('a=candidate:'));
+      if(!candidates.length||candidates.some(l=>!l.includes(' typ host')))throw Error();
+    }
+    await this.pc.setRemoteDescription({type:this.mode?'answer':'offer',sdp});
+  }
+  async begin(code){
+    this.byCode=!!code;
     this.scanId=0;
     this.stopCamera();
+    if(!code)this.prepareScan();
+    try {
+      this.pc=new RTCPeerConnection({iceServers:[]});
+      this.pc.onconnectionstatechange=()=>{
+        if(this.pc.connectionState==='failed') this.fail('局域网连接失败，请检查 Wi-Fi 设备隔离或更换热点。');
+      };
+      if(this.mode) this.bind(this.pc.createDataChannel('duel',{ordered:true}));
+      else this.pc.ondatachannel=e=>this.bind(e.channel);
+      if(code)return this.openRoom(code);
+      if(!await this.duel.game.ui.prepareBattle() || !this.active()){
+        return this.fail('资源加载失败，请联网重试。');
+      }
+      if(this.mode) await this.describe();
+      else {
+        $('lanScan').hidden=$('lanPaste').hidden=false;
+        $('netStatus').textContent='对准房主二维码，识别后再让房主扫你的回执。';
+        await this.scan();
+      }
+    } catch {this.fail('无法创建本地连接，请使用支持 WebRTC 的系统浏览器。')}
+  }
+  prepareScan(){
     $('lanQR').width=256;
     $('lanCopy').hidden=true;
     $('lanScan').hidden=$('lanPaste').hidden=true;
@@ -10814,23 +10908,6 @@ class PhoneDuel {
       try {await navigator.clipboard.writeText(this.code);$('netStatus').textContent='已复制，只发给本局好友。'}
       catch {prompt('长按复制配对码',this.code)}
     };
-    try {
-      this.pc=new RTCPeerConnection({iceServers:[]});
-      this.pc.onconnectionstatechange=()=>{
-        if(this.pc.connectionState==='failed') this.fail('局域网连接失败，请检查 Wi-Fi 设备隔离或更换热点。');
-      };
-      if(this.mode) this.bind(this.pc.createDataChannel('duel',{ordered:true}));
-      else this.pc.ondatachannel=e=>this.bind(e.channel);
-      if(!await this.duel.game.ui.prepareBattle() || !this.active()){
-        return this.fail('资源加载失败，请联网重试。');
-      }
-      if(this.mode) await this.describe();
-      else {
-        $('lanScan').hidden=$('lanPaste').hidden=false;
-        $('netStatus').textContent='对准房主二维码，识别后再让房主扫你的回执。';
-        await this.scan();
-      }
-    } catch {this.fail('无法创建本地连接，请使用支持 WebRTC 的系统浏览器。')}
   }
   async describe(){
     const pc=this.pc;
@@ -10842,6 +10919,11 @@ class PhoneDuel {
     if(!this.active()) return;
     const sdp=pc.localDescription.sdp;
     if(!sdp.includes(' typ host'))return this.fail('未获得局域网地址，请允许浏览器访问本地网络。');
+    if(this.byCode){
+      if(sdp.length>12000)throw Error();
+      this.roomSocket.send(JSON.stringify(['sig',this.mode?'lan-offer':'lan-answer',sdp]));
+      return;
+    }
     const text=JSON.stringify([this.session,sdp]);
     const zipped=typeof CompressionStream==='function';
     let bytes=new TextEncoder().encode(text);
@@ -10913,10 +10995,9 @@ class PhoneDuel {
         if(text.length>12000){reader.cancel();throw Error()}
       }
       const [id,sdp]=JSON.parse(text);
-      if(!/^\d{1,10}-\d{1,10}$/.test(id) || (this.mode && this.session!==id) ||
-         typeof sdp!=='string'|| !/^m=application /m.test(sdp) || /^m=(?!application )/m.test(sdp))throw Error();
+      if(!/^\d{1,10}-\d{1,10}$/.test(id) || (this.mode && this.session!==id))throw Error();
       if(!this.active())return;
-      await this.pc.setRemoteDescription({type:this.mode?'answer':'offer',sdp});
+      await this.setRemote(sdp);
       if(!this.active())return;
       this.session=id;
       if(!this.mode)return await this.describe();
@@ -10940,10 +11021,12 @@ class PhoneDuel {
       send:m=>{if(conn.open)channel.send(JSON.stringify(m))},
       close:()=>channel.close(),dataChannel:channel
     };
-    channel.onclose=()=>this.fail('手机直连已断开，请重新扫码建房。');
+    channel.onclose=()=>this.fail('手机直连已断开，请重新建房。');
     channel.onmessage=e=>{
       if(!this.active())return;
       o.last=Date.now();
+      // The first incoming game packet confirms the other side is on WebRTC.
+      if(this.byCode)this.closeRoom();
       try{o.receive(JSON.parse(e.data),false)}catch{this.fail('联机数据异常，请双方刷新后重试。')}
     };
     channel.onopen=()=>{
@@ -10954,7 +11037,7 @@ class PhoneDuel {
       if(this.mode){conn.send(['mode',this.mode]);o.select(this.mode)}
       o.watch=setInterval(()=>{
         if(!this.active())return;
-        if(Date.now()-o.last>20000)return this.fail('好友连接超时，请重新扫码。');
+        if(Date.now()-o.last>20000)return this.fail('好友连接超时，请重新建房。');
         conn.send(['ping',performance.now(),'lan']);
       },1000);
     };
@@ -11141,10 +11224,12 @@ class OnlineDuel {
       this.dialog.showModal();
     };
     const routeChanged = () => {
-      const local=$('netRoute').value==='lan';
+      const local=$('netRoute').value==='scan',lan=$('netRoute').value==='lan';
+      $('netCode').inputMode=lan?'numeric':'text';
+      $('netCode').placeholder=lan?'8 位数字房间码':'好友的 8 位房间码';
       this.dialog.classList.toggle('lan-choice',local);
       $('netJoin').textContent=local?'扫码加入':'加入房间';
-      $('netStatus').textContent=local?'同一 Wi-Fi 下，房主建房，好友点扫码加入。':'两边选择相同线路，请保持页面在前台。';
+      $('netStatus').textContent=local?'同一 Wi-Fi 下，房主建房，好友点扫码加入。':lan?'同一 Wi-Fi 或热点，联网输码配对，对战走局域网。':'两边选择相同线路，请保持页面在前台。';
     };
     $('netRoute').onchange=routeChanged;
     $('netOne').onclick = () => this.connect('1v1_pvp');
@@ -11163,7 +11248,7 @@ class OnlineDuel {
     window.addEventListener('pagehide', () => { if (this.peer) game.goTitle(); });
   }
   openInvite() {
-    const invite=location.hash.match(/^#(room|sg|direct)=([a-f0-9]{8})$/i);
+    const invite=location.hash.match(/^#(room|sg|direct|lan)=([a-f0-9]{8})$/i);
     if (!invite || this.peer || this.game.screen!=='title') return;
     $('netCode').value=invite[2];
     const route=invite[1].toLowerCase();
@@ -11350,7 +11435,7 @@ class OnlineDuel {
     if (notify) setTimeout(()=>peer.destroy(),180);
     else peer?.destroy();
     $('netCode').readOnly = false;
-    $('netJoin').textContent = $('netRoute').value==='lan'?'扫码加入':'加入房间';
+    $('netJoin').textContent = $('netRoute').value==='scan'?'扫码加入':'加入房间';
     this.dialog.close();
     document.body.classList.remove('netplay');
     document.querySelectorAll('.select-col').forEach(el => el.inert = false);
@@ -11472,7 +11557,7 @@ class OnlineDuel {
     dial();
   }
   connect(mode,attempt=0) {
-    if ($('netRoute').value==='lan') {
+    if ($('netRoute').value==='scan') {
       this.leave();
       this.dialog.showModal();
       this.lan=true;
@@ -11482,8 +11567,14 @@ class OnlineDuel {
       this.peer.begin();
       return;
     }
-    const code = mode ? crypto.getRandomValues(new Uint32Array(1))[0].toString(16).padStart(8,'0')
-                      : $('netCode').value.trim().toLowerCase();
+    const lan=$('netRoute').value==='lan';
+    const random=mode?crypto.getRandomValues(new Uint32Array(1))[0]:0;
+    const code=mode?(lan?String(random%100000000):random.toString(16)).padStart(8,'0')
+                   :$('netCode').value.trim().toLowerCase();
+    if(lan && !/^\d{8}$/.test(code)){
+      $('netStatus').textContent='请输入 8 位数字房间码。';
+      return;
+    }
     if (!/^[a-f0-9]{8}$/.test(code)) {
       $('netStatus').textContent = '请输入 8 位房间码。';
       return;
@@ -11496,6 +11587,12 @@ class OnlineDuel {
     $('netJoin').textContent = mode ? '选中房间码' : '加入房间';
     this.guest = !mode;
     $('netRoute').disabled=true;
+    if(lan){
+      this.lan=true;
+      this.peer=new PhoneDuel(this,mode);
+      this.peer.begin(code);
+      return;
+    }
     if($('netRoute').value==='sg'){
       if (!this.sgEndpoint) return this.fail('请刷新游戏后使用新加坡线路。');
       return this.connectRelay(mode,code,this.sgEndpoint);
