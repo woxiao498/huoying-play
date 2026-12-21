@@ -10816,7 +10816,7 @@ class PhoneDuel {
   }
   openRoom(code){
     const host=!!this.mode, status=$('netStatus');
-    const primary=this.duel.endpoint, backup=this.duel.sgEndpoint;
+    const primary=this.duel.endpoint, backup=this.duel.hkEndpoint;
     const unavailable='配对服务连接失败，请检查网络或改用「局域网互扫」。';
     const blocked='直连失败，请连同一 Wi-Fi 或热点，或改用「智能联机」。';
     const timeout=(ms,fn)=>{
@@ -10828,6 +10828,7 @@ class PhoneDuel {
     const dial=(alternate,attempt=0)=>{
       if(!this.active())return;
       const endpoint=alternate?backup:primary;
+      if(!endpoint)return this.fail('请用网页版打开该房间，或改用局域网互扫。');
       const digits=host ? String(Number(code)%50000000+(alternate?50000000:0)).padStart(8,'0') : code;
       const id=(0xa0000000+Number(digits)).toString(16);
       const role=host?'host':'guest';
@@ -10839,20 +10840,20 @@ class PhoneDuel {
         if(this.paired)return this.fail(blocked);
         if(this.registered)return this.fail('房间连接已断开，请重新建房。');
         if(host && !alternate && backup && primary!==backup)return dial(true);
-        if(attempt<(alternate?5:1)){
-          status.textContent=alternate?'备用配对线路正在唤醒，请稍候…':'正在重新连接配对服务…';
+        if(attempt<1){
+          status.textContent='正在重新连接配对服务…';
           return timeout(1000*(attempt+1),()=>dial(alternate,attempt+1));
         }
         this.fail(unavailable);
       };
-      status.textContent=host?(alternate?'正在用备用线路建房，首次可能需约 1 分钟…':'正在创建局域网房间…'):'正在核对房间码…';
+      status.textContent=host?(alternate?'正在用香港备用线路建房…':'正在创建局域网房间…'):'正在核对房间码…';
       try{
         socket=this.roomSocket=new WebSocket(endpoint+'/v3/'+id+'/'+role);
       }catch{
         if(host && !alternate && backup && primary!==backup)return dial(true);
         return this.fail('浏览器无法建立网络连接，请改用系统浏览器或局域网互扫。');
       }
-      timeout(alternate?14000:6000,retry);
+      timeout(6000,retry);
       socket.onopen=()=>{
         if(!active())return;
         const token=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
@@ -10874,10 +10875,7 @@ class PhoneDuel {
             timeout(300000,()=>this.fail('等待已满 5 分钟，请重新建房。'));
             return;
           }
-          if(op==='paired' && !this.paired && (kind==='sig'||alternate)){
-            // The older room server forwards readiness messages without
-            // advertising a separate signaling event. Keep SDP below 4 KiB.
-            this.pairOp=kind==='sig'?'sig':'ready';
+          if(op==='paired' && !this.paired && kind==='sig'){
             this.registered=this.paired=true;
             $('netInvite').hidden=true;
             status.textContent='好友已加入，正在建立局域网直连…';
@@ -10886,7 +10884,7 @@ class PhoneDuel {
             return;
           }
           if(op==='bye'||op==='lost')return this.fail('房间已关闭或好友已离开，请重新建房。');
-          if(!this.paired || op!==this.pairOp || kind!==(host?'lan-answer':'lan-offer') || this.busy)
+          if(!this.paired || op!=='sig' || kind!==(host?'lan-answer':'lan-offer') || this.busy)
             return this.fail('请双方刷新并选择「手机局域网 · 房间码」。');
           this.busy=true;
           await this.setRemote(sdp);
@@ -10959,9 +10957,7 @@ class PhoneDuel {
     if(!sdp.includes(' typ host'))return this.fail('未获得局域网地址，请允许浏览器访问本地网络。');
     if(this.byCode){
       if(sdp.length>12000)throw Error();
-      const packet=JSON.stringify([this.pairOp,this.mode?'lan-offer':'lan-answer',sdp]);
-      if(this.pairOp==='ready' && new TextEncoder().encode(packet).length>4096)
-        return this.fail('配对信息过长，请改用局域网互扫。');
+      const packet=JSON.stringify(['sig',this.mode?'lan-offer':'lan-answer',sdp]);
       this.roomSocket.send(packet);
       return;
     }
@@ -11184,7 +11180,6 @@ function checkFrame(frame) {
 
 const DUEL_RELAY = 'wss://woxiao-duel-604.woxiao604.workers.dev';
 const HK_RELAY = 'wss://47.83.157.171';
-const SG_RELAY = 'wss://woxiao-duel-604.onrender.com';
 const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.miwifi.com:3478' },
   { urls: 'stun:stun.chat.bilibili.com:3478' },
@@ -11200,10 +11195,8 @@ class OnlineDuel {
     this.endpoint=(location.protocol==='file:' && window.__TEST_RELAY__) || DUEL_RELAY;
     this.hkEndpoint=location.protocol==='file:' ? null : HK_RELAY;
     $('netRoute').querySelector?.('[value="hk"]')?.toggleAttribute('disabled',!this.hkEndpoint);
-    this.sgEndpoint=(location.protocol==='file:' && window.__TEST_RELAY__) || SG_RELAY;
     this.lan = false;
     $('netRoute').value='auto';
-    $('netSG').disabled=!this.sgEndpoint;
     $('netRoute').disabled=!this.endpoint;
     this.events=[];
     this.pending=[];
@@ -11255,7 +11248,7 @@ class OnlineDuel {
       const url = new URL(location.href);
       url.search='';
       const route=$('netRoute').value;
-      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk25');
+      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk26');
       url.hash=(route==='relay'?'room':route)+'='+$('netCode').value;
       try {
         await navigator.clipboard.writeText(url.href);
@@ -11295,7 +11288,7 @@ class OnlineDuel {
     window.addEventListener('pagehide', () => { if (this.peer) game.goTitle(); });
   }
   openInvite() {
-    const invite=location.hash.match(/^#(room|sg|direct|lan|auto|hk)=([a-f0-9]{8})$/i);
+    const invite=location.hash.match(/^#(room|direct|lan|auto|hk)=([a-f0-9]{8})$/i);
     if (!invite || this.peer || this.game.screen!=='title') return;
     $('netCode').value=invite[2];
     const route=invite[1].toLowerCase();
@@ -11501,10 +11494,10 @@ class OnlineDuel {
     $('netStatus').textContent = reason;
     this.dialog.showModal();
   }
-  // In web rooms, codes starting with 30–49 use HK. The file version uses the two legacy ranges.
+  // Smart codes 00–29 use Cloudflare, 30–49 use HK. Reject retired codes before dialing.
   roomEndpoint(code) {
     const n=Number(code);
-    return n>=50000000 ? this.sgEndpoint : this.hkEndpoint && n>=30000000 ? this.hkEndpoint : this.endpoint;
+    return n>=50000000 ? null : n>=30000000 ? this.hkEndpoint : this.endpoint;
   }
   connectRelay(mode,code,endpoint,smart=false,onlyHK=false) {
     const host=!!mode;
@@ -11523,7 +11516,7 @@ class OnlineDuel {
     }};
     let retries=0, opened=false, created=false;
     const roomId=digits=>smart?(0xb0000000+Number(digits)).toString(16):digits;
-    let coldStart=endpoint.endsWith('.onrender.com'), legacySig=false;
+    let legacySig=false;
     const explain=()=>{
       if(this.connected) return '好友掉线超过 20 秒，请重新建房。';
       if(created) return '房间等待已满 5 分钟，请重新创建。';
@@ -11558,7 +11551,7 @@ class OnlineDuel {
       } catch {
         return fail('浏览器无法启动 WebSocket，请用系统浏览器打开。');
       }
-      if (!this.connected) $('netStatus').textContent=(coldStart?'正在唤醒中继，首次可能需要约一分钟…':'正在连接公网信令…')+(retries?' 第 '+retries+' 次重试':'');
+      if (!this.connected) $('netStatus').textContent='正在连接公网信令…'+(retries?' 第 '+retries+' 次重试':'');
       const active=()=>this.peer===peer && peer.socket===socket;
       const conn=this.conn={
         get open(){return socket.readyState===1},
@@ -11584,8 +11577,8 @@ class OnlineDuel {
         if(this.connected)lost();
         if(this.peer!==peer)return;
         if(created && !this.connected)return fail('等待时房间连接已中断，请重新建房。');
-        if(!this.connected && ++retries>(coldStart?10:2))return fail(explain());
-        peer.retry=setTimeout(dial,this.connected?350:coldStart?Math.min(10000,1500*retries):900);
+        if(!this.connected && ++retries>2)return fail(explain());
+        peer.retry=setTimeout(dial,this.connected?350:900);
       };
       socket.onmessage=event=>{
         if(!active())return;
@@ -11633,7 +11626,7 @@ class OnlineDuel {
     // Publish only a confirmed room. Its high digit pins joins and reconnects to the winner.
     const race=()=>{
       if(this.peer!==peer)return;
-      $('netStatus').textContent=retries?'重新连接房间服务，备用线路首次唤醒约需一分钟…':'正在自动选线并创建房间…';
+      $('netStatus').textContent=retries?'正在重新连接房间服务…':'正在自动选线并创建房间…';
       const retry=()=>{
         cancelRace();
         peer.retry=setTimeout(race,Math.min(5000,800*++retries));
@@ -11663,7 +11656,6 @@ class OnlineDuel {
           cancelRace();
           endpoint=ep;
           code=digits;
-          coldStart=ep.endsWith('.onrender.com');
           opened=true;
           this.last=Date.now();
           dial(ws);
@@ -11674,8 +11666,7 @@ class OnlineDuel {
         peer.backupTimer=null;
         if(this.peer!==peer || created)return;
         $('netStatus').textContent='正在尝试备用线路…';
-        launch(this.endpoint,0,this.hkEndpoint?30000000:50000000);
-        if(this.sgEndpoint!==this.endpoint)launch(this.sgEndpoint,50000000,50000000);
+        launch(this.endpoint,0,30000000);
         if(!candidates.size)fail('浏览器无法启动 WebSocket，请用系统浏览器打开。');
       };
       peer.raceTimer=setTimeout(onlyHK?()=>fail(explain()):retry,onlyHK?12000:30000);
@@ -11690,9 +11681,9 @@ class OnlineDuel {
     this.last=Date.now();
     this.watch=setInterval(()=>{
       const age=Date.now()-this.last;
-      if(age>(!this.connected && created ? 300000 : this.connected ? 20000 : coldStart || (smart && host) ? 90000 : 12000))
+      if(age>(!this.connected && created ? 300000 : this.connected ? 20000 : smart && host && !onlyHK ? 30000 : 12000))
         return fail(explain());
-      if(smart && host && !onlyHK && !created && age>5000 && !retries)$('netStatus').textContent='正在唤醒房间服务，首次可能需要约一分钟…';
+      if(smart && host && !onlyHK && !created && age>5000 && !retries)$('netStatus').textContent='仍在连接房间服务，请稍候…';
       if(this.recovering && peer.socket?.readyState===0 && Date.now()-peer.dialAt>5000){
         // A stalled handshake must not consume the entire reconnect window.
         const stale=peer.socket;
@@ -11742,6 +11733,10 @@ class OnlineDuel {
       $('netStatus').textContent='请输入 8 位数字房间码。';
       return;
     }
+    if(smart && !mode && !this.roomEndpoint(code)){
+      $('netStatus').textContent='该房间码已停用或当前版本不支持，请双方刷新网页版后重新建房。';
+      return;
+    }
     if(hk && (!this.hkEndpoint || (!mode && this.roomEndpoint(code)!==this.hkEndpoint))){
       $('netStatus').textContent='请用网页版的智能联机加入该房间。';
       return;
@@ -11764,11 +11759,7 @@ class OnlineDuel {
       this.peer.begin(code);
       return;
     }
-    if(smart)return this.connectRelay(mode,code,hk?this.hkEndpoint:this.roomEndpoint(code),true,hk);
-    if($('netRoute').value==='sg'){
-      if (!this.sgEndpoint) return this.fail('请刷新游戏后使用新加坡线路。');
-      return this.connectRelay(mode,code,this.sgEndpoint);
-    }
+    if(smart)return this.connectRelay(mode,code,mode ? this.hkEndpoint || this.endpoint : this.roomEndpoint(code),true,hk);
     if($('netRoute').value==='relay') return this.connectRelay(mode,code,this.endpoint);
     if (!window.Peer) return this.fail('直连组件未加载，请刷新后重试。');
     const id = 'duel-v2-' + code;
