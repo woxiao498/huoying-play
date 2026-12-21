@@ -11183,6 +11183,7 @@ function checkFrame(frame) {
 }
 
 const DUEL_RELAY = 'wss://woxiao-duel-604.woxiao604.workers.dev';
+const HK_RELAY = 'wss://47.83.157.171';
 const SG_RELAY = 'wss://woxiao-duel-604.onrender.com';
 const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.miwifi.com:3478' },
@@ -11197,6 +11198,8 @@ class OnlineDuel {
     this.game = game;
     this.dialog = $('netDialog');
     this.endpoint=(location.protocol==='file:' && window.__TEST_RELAY__) || DUEL_RELAY;
+    this.hkEndpoint=location.protocol==='file:' ? null : HK_RELAY;
+    $('netRoute').querySelector?.('[value="hk"]')?.toggleAttribute('disabled',!this.hkEndpoint);
     this.sgEndpoint=(location.protocol==='file:' && window.__TEST_RELAY__) || SG_RELAY;
     this.lan = false;
     $('netRoute').value='auto';
@@ -11251,7 +11254,7 @@ class OnlineDuel {
       const url = new URL(location.href);
       url.search='';
       const route=$('netRoute').value;
-      if(route==='lan'||route==='auto')url.searchParams.set('v','net23');
+      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk24');
       url.hash=(route==='relay'?'room':route)+'='+$('netCode').value;
       try {
         await navigator.clipboard.writeText(url.href);
@@ -11267,12 +11270,12 @@ class OnlineDuel {
     };
     const routeChanged = () => {
       const local=$('netRoute').value==='scan',lan=$('netRoute').value==='lan';
-      const smart=$('netRoute').value==='auto';
+      const hk=$('netRoute').value==='hk',smart=hk||$('netRoute').value==='auto';
       $('netCode').inputMode=lan||smart?'numeric':'text';
       $('netCode').placeholder=lan||smart?'8 位数字房间码':'好友的 8 位房间码';
       this.dialog.classList.toggle('lan-choice',local);
       $('netJoin').textContent=local?'扫码加入':'加入房间';
-      $('netStatus').textContent=smart?'双方选智能联机，输入 8 位数字。优先直连，连不上自动走中继。':local?'同一 Wi-Fi 下，房主建房，好友点扫码加入。':lan?'同一 Wi-Fi 或热点，联网输码配对，对战走局域网。':'两边选择相同线路，请保持页面在前台。';
+      $('netStatus').textContent=hk?'香港配对，优先直连。好友可用智能联机输入同一个房间码。':smart?'双方选智能联机，输入 8 位数字。优先直连，连不上自动走中继。':local?'同一 Wi-Fi 下，房主建房，好友点扫码加入。':lan?'同一 Wi-Fi 或热点，联网输码配对，对战走局域网。':'两边选择相同线路，请保持页面在前台。';
     };
     $('netRoute').onchange=routeChanged;
     $('netOne').onclick = () => this.connect('1v1_pvp');
@@ -11291,7 +11294,7 @@ class OnlineDuel {
     window.addEventListener('pagehide', () => { if (this.peer) game.goTitle(); });
   }
   openInvite() {
-    const invite=location.hash.match(/^#(room|sg|direct|lan|auto)=([a-f0-9]{8})$/i);
+    const invite=location.hash.match(/^#(room|sg|direct|lan|auto|hk)=([a-f0-9]{8})$/i);
     if (!invite || this.peer || this.game.screen!=='title') return;
     $('netCode').value=invite[2];
     const route=invite[1].toLowerCase();
@@ -11496,12 +11499,18 @@ class OnlineDuel {
     $('netStatus').textContent = reason;
     this.dialog.showModal();
   }
-  connectRelay(mode,code,endpoint,smart=false) {
+  // In web rooms, codes starting with 30–49 use HK. The file version uses the two legacy ranges.
+  roomEndpoint(code) {
+    const n=Number(code);
+    return n>=50000000 ? this.sgEndpoint : this.hkEndpoint && n>=30000000 ? this.hkEndpoint : this.endpoint;
+  }
+  connectRelay(mode,code,endpoint,smart=false,onlyHK=false) {
     const host=!!mode;
     const key=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
     const candidates=new Set();
     const cancelRace=()=>{
       clearTimeout(peer.raceTimer);
+      clearTimeout(peer.backupTimer);
       for(const ws of candidates)ws.close();
       candidates.clear();
     };
@@ -11516,6 +11525,7 @@ class OnlineDuel {
     const explain=()=>{
       if(this.connected) return '好友掉线超过 20 秒，请重新建房。';
       if(created) return '房间等待已满 5 分钟，请重新创建。';
+      if(endpoint===HK_RELAY)return '香港线路暂时无法连接，双方可改选同一条备用线路重新建房。';
       if(opened) return '已连接中继，但没收到房间确认。请双方刷新后重试。';
       if(smart)return '无法连接房间服务。换网络重试，或在同一热点下选「局域网互扫」。';
       return '当前网络连不上公网中继。请双方切换到同一条备用线路后重新建房。';
@@ -11533,13 +11543,14 @@ class OnlineDuel {
       created=true;
       $('netCode').value=code.toUpperCase();
       $('netInvite').hidden=location.protocol!=='https:';
-      $('netStatus').textContent='房间码 '+code.toUpperCase()+' · 等待好友加入';
+      $('netStatus').textContent=(endpoint===HK_RELAY?'香港 · ':'')+'房间码 '+code.toUpperCase()+' · 等待好友加入';
     };
     const dial=(winner=null)=>{
       if (this.peer!==peer) return;
       let socket;
       try {
         socket=peer.socket=winner||new WebSocket(endpoint+'/v3/'+roomId(code)+'/'+(host?'host':'guest'));
+        peer.hk=endpoint===HK_RELAY;
         peer.dialAt=Date.now();
       } catch {
         return fail('浏览器无法启动 WebSocket，请用系统浏览器打开。');
@@ -11624,17 +11635,21 @@ class OnlineDuel {
         cancelRace();
         peer.retry=setTimeout(race,Math.min(5000,800*++retries));
       };
-      for(const ep of new Set([this.endpoint,this.sgEndpoint])){
-        const digits=String(Number(code)%50000000+(ep===this.sgEndpoint?50000000:0)).padStart(8,'0');
+      const launch=(ep,start,count)=>{
+        const digits=String(Number(code)%count+start).padStart(8,'0');
         let ws;
-        try { ws=new WebSocket(ep+'/v3/'+roomId(digits)+'/host'); } catch { continue; }
+        try { ws=new WebSocket(ep+'/v3/'+roomId(digits)+'/host'); } catch { return; }
         candidates.add(ws);
         const active=()=>this.peer===peer && candidates.has(ws);
         ws.onopen=()=>{if(active())ws.send(JSON.stringify(['hello',key,false,'p2p']))};
         ws.onclose=()=>{
           if(!active())return;
           candidates.delete(ws);
-          if(!candidates.size)retry();
+          if(!candidates.size){
+            if(onlyHK)return fail(explain());
+            if(peer.backupTimer)return backups();
+            retry();
+          }
         };
         ws.onmessage=event=>{
           if(!active())return;
@@ -11650,16 +11665,31 @@ class OnlineDuel {
           this.last=Date.now();
           dial(ws);
         };
+      };
+      const backups=()=>{
+        clearTimeout(peer.backupTimer);
+        peer.backupTimer=null;
+        if(this.peer!==peer || created)return;
+        $('netStatus').textContent='正在尝试备用线路…';
+        launch(this.endpoint,0,this.hkEndpoint?30000000:50000000);
+        if(this.sgEndpoint!==this.endpoint)launch(this.sgEndpoint,50000000,50000000);
+        if(!candidates.size)fail('浏览器无法启动 WebSocket，请用系统浏览器打开。');
+      };
+      peer.raceTimer=setTimeout(onlyHK?()=>fail(explain()):retry,onlyHK?12000:30000);
+      if(this.hkEndpoint){
+        $('netStatus').textContent='正在连接中国香港…';
+        launch(this.hkEndpoint,30000000,20000000);
+        if(onlyHK){if(!candidates.size)fail(explain());return}
+        if(candidates.size){peer.backupTimer=setTimeout(backups,800);return}
       }
-      if(!candidates.size)return fail('浏览器无法启动 WebSocket，请用系统浏览器打开。');
-      peer.raceTimer=setTimeout(retry,30000);
+      backups();
     };
     this.last=Date.now();
     this.watch=setInterval(()=>{
       const age=Date.now()-this.last;
       if(age>(!this.connected && created ? 300000 : this.connected ? 20000 : coldStart || (smart && host) ? 90000 : 12000))
         return fail(explain());
-      if(smart && host && !created && age>5000 && !retries)$('netStatus').textContent='正在唤醒房间服务，首次可能需要约一分钟…';
+      if(smart && host && !onlyHK && !created && age>5000 && !retries)$('netStatus').textContent='正在唤醒房间服务，首次可能需要约一分钟…';
       if(this.recovering && peer.socket?.readyState===0 && Date.now()-peer.dialAt>5000){
         // A stalled handshake must not consume the entire reconnect window.
         const stale=peer.socket;
@@ -11701,12 +11731,16 @@ class OnlineDuel {
       return;
     }
     const lan=$('netRoute').value==='lan';
-    const smart=$('netRoute').value==='auto';
+    const hk=$('netRoute').value==='hk',smart=hk||$('netRoute').value==='auto';
     const random=mode?crypto.getRandomValues(new Uint32Array(1))[0]:0;
     const code=mode?(lan||smart?String(random%100000000):random.toString(16)).padStart(8,'0')
                    :$('netCode').value.trim().toLowerCase();
     if((lan||smart) && !/^\d{8}$/.test(code)){
       $('netStatus').textContent='请输入 8 位数字房间码。';
+      return;
+    }
+    if(hk && (!this.hkEndpoint || (!mode && this.roomEndpoint(code)!==this.hkEndpoint))){
+      $('netStatus').textContent='请用网页版的智能联机加入该房间。';
       return;
     }
     if (!/^[a-f0-9]{8}$/.test(code)) {
@@ -11727,7 +11761,7 @@ class OnlineDuel {
       this.peer.begin(code);
       return;
     }
-    if(smart)return this.connectRelay(mode,code,Number(code)<50000000?this.endpoint:this.sgEndpoint,true);
+    if(smart)return this.connectRelay(mode,code,hk?this.hkEndpoint:this.roomEndpoint(code),true,hk);
     if($('netRoute').value==='sg'){
       if (!this.sgEndpoint) return this.fail('请刷新游戏后使用新加坡线路。');
       return this.connectRelay(mode,code,this.sgEndpoint);
@@ -11855,7 +11889,7 @@ class OnlineDuel {
     this.label();
   }
   label() {
-    const link = this.lan ? ' · 局域网' : this.p2pActive ? ' · P2P直连' : this.p2pTrying ? ' · 尝试直连' : this.peer?.socket ? ' · 中继' : '';
+    const link = this.lan ? ' · 局域网' : this.p2pActive ? ' · P2P直连' : this.p2pTrying ? ' · 尝试直连' : this.peer?.hk ? ' · 香港中继' : this.peer?.socket ? ' · 中继' : '';
     $('netInfo').textContent = this.game.mode.slice(0,3) + (this.guest ? ' · 你是 2P（右）' : ' · 你是 1P（左）') +
       link + (this.otherReady ? ' · 对方已准备' : ' · 对方选人中');
     $('p2ColTitle').textContent = '2P 出战阵容';
@@ -12147,7 +12181,7 @@ class OnlineDuel {
       if (a === 0) return;
       const rtt = Math.max(0, Math.round(performance.now()-a));
       this.lastRtt=rtt;
-      const tag = this.lan?'局域网':(fromP2p || b === 'p2p') ? 'P2P直连' : '中继';
+      const tag = this.lan?'局域网':(fromP2p || b === 'p2p') ? 'P2P直连' : this.peer?.hk ? '香港中继' : '中继';
       this.status((this.guest?'2P':'1P')+' · '+tag+' · '+rtt+' ms',rtt>120);
       return;
     }
