@@ -3975,7 +3975,7 @@ class BattleWorld {
     this._updateCamera(dt);
   }
 
-  _updateCamera(dt) {
+  _updateCamera(dt, snap = false) {
     const cam = this.camera;
     const p1 = this.characters.find((c) => c.slot === 'p1');
     const p2 = this.characters.find((c) => c.slot === 'p2');
@@ -3993,9 +3993,14 @@ class BattleWorld {
         cam.closeup = false;
       }
     } else if (p1) {
-      // Exact 镜头跟随脚本_Update formula (with slight midpoint awareness in 2P)
-      let targetX = p1.baseX + p1.facing * WORLD.CAMERA_LOOKAHEAD_X;
-      if (this.mode.includes('pvp') && p2 && !p2.isDead) {
+      const focus = cam.followSlot === 'p2' && p2 ? p2 : p1;
+      const rival = focus === p1 ? p2 : p1;
+      let targetX = focus.baseX + focus.facing * WORLD.CAMERA_LOOKAHEAD_X;
+      if (cam.followSlot) {
+        // Give the opponent some space in front, without swinging on a facing change.
+        const dx = rival && !rival.isDead ? rival.baseX - focus.baseX : 0;
+        targetX = focus.baseX + clamp(dx * 0.25, -3, 3);
+      } else if (this.mode.includes('pvp') && p2 && !p2.isDead) {
         targetX = (p1.baseX + p2.baseX) * 0.5;
       }
       const clampedX = clamp(
@@ -4003,9 +4008,11 @@ class BattleWorld {
         WORLD.MAP_X_MIN + WORLD.CAMERA_WIDTH_X,
         WORLD.MAP_X_MAX - WORLD.CAMERA_WIDTH_X,
       );
-      const clampedY = clamp(p1.baseY + WORLD.CAMERA_OFFSET_Y, WORLD.CAMERA_MIN_Y, WORLD.CAMERA_MAX_Y);
-      const lerpT = Math.min(1, WORLD.CAMERA_SMOOTH_SPEED * dt);
+      const clampedY = clamp(focus.baseY + WORLD.CAMERA_OFFSET_Y, WORLD.CAMERA_MIN_Y, WORLD.CAMERA_MAX_Y);
+      const lerpT = snap ? 1 : Math.min(1, WORLD.CAMERA_SMOOTH_SPEED * dt);
       cam.x += (clampedX - cam.x) * lerpT;
+      // Keep the local player inside a 16:9 view even on a cross-map teleport.
+      if (cam.followSlot) cam.x = clamp(cam.x, focus.baseX - 12, focus.baseX + 12);
       cam.y += (clampedY - cam.y) * lerpT;
       cam.zoomScale = moveTowards(cam.zoomScale, 1.0, 4.0 * dt);
     }
@@ -8806,7 +8813,7 @@ class InputManager {
     this.lastActionHistory = { p1: [], p2: [] }; // [{ action, ts }]
     this.dirBuffer = { p1: { x: 0, ts: 0, justX: 0 }, p2: { x: 0, ts: 0, justX: 0 } };
     this.stickVec = { x: 0, y: 0, active: false };
-    this._prevStickDirX = 0;
+    this._prevStickDirX = this._prevStickDirY = 0;
     this.remappingTarget = null;
     this.handlers = { pause: null, toggleHitboxes: null, anyGesture: null };
 
@@ -8833,6 +8840,7 @@ class InputManager {
   }
 
   setJoystickVector(x, y, active) {
+    const dirY = active ? (y > 0.28 ? 1 : y < -0.28 ? -1 : 0) : 0;
     this.stickVec.x = x;
     this.stickVec.y = y;
     this.stickVec.active = active;
@@ -8843,6 +8851,8 @@ class InputManager {
       this.dirBuffer.p1.ts = performance.now();
       this.dirBuffer.p1.justX = dirX;
     }
+    if (dirX !== this._prevStickDirX || dirY !== this._prevStickDirY) this.onLocalChange?.();
+    this._prevStickDirY = dirY;
     this._prevStickDirX = dirX;
   }
 
@@ -8874,7 +8884,7 @@ class InputManager {
   }
 
   releaseVirtual(player, action) {
-    this.virtualHeld[player]?.delete(action);
+    if (this.virtualHeld[player]?.delete(action) && player === 'p1') this.onLocalChange?.();
   }
 
   consumeBuffer(player, action) {
@@ -8926,7 +8936,7 @@ class InputManager {
     this.dirBuffer.p1 = { x: 0, ts: 0, justX: 0 };
     this.dirBuffer.p2 = { x: 0, ts: 0, justX: 0 };
     this.stickVec = { x: 0, y: 0, active: false };
-    this._prevStickDirX = 0;
+    this._prevStickDirX = this._prevStickDirY = 0;
   }
 
   _handleKeyDown(e) {
@@ -8971,7 +8981,7 @@ class InputManager {
   }
 
   _handleKeyUp(e) {
-    this.heldCodes.delete(e.code);
+    if (this.heldCodes.delete(e.code)) this.onLocalChange?.();
   }
 
   _findActions(code) {
@@ -9372,7 +9382,7 @@ class GameRenderer {
 
     for (const item of drawList) {
       if (item.kind === 'char') {
-        this._drawCharacter(item.obj, cam, ppuScreen, world.battleElapsed, dt, this.visualRng ??= createRng(13579));
+        this._drawCharacter(item.obj, cam, ppuScreen, world.battleElapsed, dt, this.visualRng ??= createRng(13579), world.camera.followSlot);
       } else {
         this._drawEffectEntity(item.obj, cam, ppuScreen, world.battleElapsed, dt, this.visualRng ??= createRng(13579));
       }
@@ -9616,7 +9626,7 @@ class GameRenderer {
     ctx.restore();
   }
 
-  _drawCharacter(ch, cam, ppuScreen, time, dt = 0, rng = null) {
+  _drawCharacter(ch, cam, ppuScreen, time, dt = 0, rng = null, followSlot = null) {
     const ctx = this.ctx;
     const baseScreen = this.worldToScreen(ch.baseX, ch.baseY, cam);
     const partner=ch.kitState?.partner;
@@ -9643,15 +9653,16 @@ class GameRenderer {
     if (ch.baseAlpha > 0.02) {
       ctx.save();
       ctx.globalAlpha = ch.baseAlpha * (ch.airHeight > 0.2 ? Math.max(0.35, 1 - ch.airHeight * 0.08) : 0.92);
+      const ally = followSlot ? ch.slot === followSlot : ch.team === '己方';
       const ringImg = this.assets.getImage(
-        ch.team === '己方' ? this.rosterData.sharedUi.ringAlly : this.rosterData.sharedUi.ringEnemy,
+        ally ? this.rosterData.sharedUi.ringAlly : this.rosterData.sharedUi.ringEnemy,
       );
       const rw = 2.6 * ppuScreen;
       const rh = 1.05 * ppuScreen;
       if (ringImg) {
         ctx.drawImage(ringImg, baseScreen.sx - rw * 0.5, baseScreen.sy - rh * 0.5, rw, rh);
       } else {
-        ctx.fillStyle = ch.team === '己方' ? 'rgba(56,189,248,0.45)' : 'rgba(248,113,113,0.45)';
+        ctx.fillStyle = ally ? 'rgba(56,189,248,0.45)' : 'rgba(248,113,113,0.45)';
         ctx.beginPath();
         ctx.ellipse(baseScreen.sx, baseScreen.sy, rw * 0.5, rh * 0.5, 0, 0, Math.PI * 2);
         ctx.fill();
@@ -11233,6 +11244,9 @@ class OnlineDuel {
       this.events.length=0;
       if(!this.recovering){this.keyQueue.length=0;this.lastEdge=null;this.usedSeq=this.ack;}
     };
+    game.input.onLocalChange = () => {
+      if (this.guest && this.connected && !this.recovering && game.screen==='battle') this._scheduleSendControls();
+    };
     game.input.onLocalPress = action => {
       if (!this.guest || !this.connected || this.recovering || game.screen!=='battle') return;
       const index=NET_KEYS.indexOf(action);
@@ -11241,14 +11255,11 @@ class OnlineDuel {
         this._scheduleSendControls();
       }
     };
-    window.addEventListener('keyup', () => {
-      if (this.guest && this.connected && !this.recovering && game.screen==='battle') this._scheduleSendControls();
-    });
     $('netInvite').onclick = async () => {
       const url = new URL(location.href);
       url.search='';
       const route=$('netRoute').value;
-      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk26');
+      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk27');
       url.hash=(route==='relay'?'room':route)+'='+$('netCode').value;
       try {
         await navigator.clipboard.writeText(url.href);
@@ -11957,6 +11968,7 @@ class OnlineDuel {
     this.pendingAgain=null;
     this.frame = this.enqueuedFrame = this.seq = this.ack = this.previous = 0;
     this.lastHeld=this.lastKeys=this.guestAccum=0;
+    this.directStallAt=null;
     this.lastReqAt=this.lastKeyResend=-Infinity;
     this.history = [];
     this.fullHistory = [];
@@ -12115,6 +12127,16 @@ class OnlineDuel {
   guestTick(dt) {
     if (!this.guest || !this.connected || this.recovering || this.game.match.matchOver) return;
     const q = this.stepQueue;
+    // Only the guest expects a continuous stream. Detect a silent channel
+    // here instead of waiting several one-second heartbeat intervals.
+    if (!q.length && this.p2pActive && this.canSig && this.conn?.open && this.dropP2p) {
+      const now=performance.now();
+      this.directStallAt ??= now;
+      if (now-this.directStallAt>=500 && Date.now()-this.lastDirect>=500) {
+        this.dropP2p();
+        this.conn.send(['req',this.enqueuedFrame,this.matchGen]);
+      }
+    } else this.directStallAt=null;
     if (!q.length) {
       this.guestAccum = 0;
       if (this.highestSeen>this.enqueuedFrame) this._requestMissingFrames();
@@ -12126,7 +12148,9 @@ class OnlineDuel {
       return;
     }
     this.guestAccum = Math.min((this.guestAccum || 0) + dt, WORLD.FIXED_DT * 4);
-    const maxBurst = q.length > 12 ? 4 : q.length > 5 ? 3 : 2;
+    // Leave catch-up capacity at 30 and 20 Hz, without skipping simulation steps.
+    const cadence = Math.round(dt / WORLD.FIXED_DT);
+    const maxBurst = Math.min(5, Math.max(cadence+1, q.length > 12 ? 4 : q.length > 5 ? 3 : 2));
     let ran = 0;
     while (q.length && ran < maxBurst && (ran === 0 || this.guestAccum >= WORLD.FIXED_DT || q.length >= 2)) {
       if (this.guestAccum >= WORLD.FIXED_DT) this.guestAccum -= WORLD.FIXED_DT;
@@ -12315,7 +12339,11 @@ class OnlineDuel {
         // Keep the sender cadence through that window, then drop the offset on idle.
         const prev=tail || this.lastEdge;
         const gap=prev&&at!=null&&prev.at!=null?Math.max(1,at-prev.at):1;
-        const due=prev&&(tail||gap<=120)
+        // Do not replay a network freeze as continued walking. Preserve the
+        // original cadence for attack chains, slides and charged releases.
+        const motionOnly=prev && ((prev.held|mask) & ~15)===0 &&
+          prev.events.every(i=>i<4) && presses.every(i=>i<4);
+        const due=motionOnly ? (tail ? tail.due+1 : this.keyTick) : prev&&(tail||gap<=120)
           ?Math.max(this.keyTick,prev.due+1,Math.min(this.keyTick+90,prev.due+gap))
           :this.keyTick;
         if(this.keyQueue.length>=32)return this.fail('按键积压过多，请重新建房。');
@@ -12363,8 +12391,10 @@ class OnlineDuel {
       }
     } else if (useUdp && this.keyHistory.length && now-this.lastKeyResend>30) {
       this.lastKeyResend=now;
-      // A short tap followed by silence never falls out of the six-packet window.
-      if (now-this.lastHeld>=180 && this.seq>this.reliableSeq) {
+      // A held direction sends keepalives, so time since the last send can
+      // stay small forever. Measure the age of the first unconfirmed input.
+      const first=this.keyHistory.find(item=>item[0]>this.reliableSeq);
+      if (first && now-first[3]*1000/60>=150) {
         for (const item of this.keyHistory)
           if (item[0]>this.reliableSeq) this.conn.send(['keys',...item]);
         this.reliableSeq=this.seq;
@@ -12398,6 +12428,8 @@ class OnlineDuel {
       lastTime=sample.time;
       sim.step(WORLD.FIXED_DT,{p1:idle,p2:unpackInput(sample.packet)});
     }
+    // Replaying pending input must not advance camera easing a second time.
+    sim.camera=w.camera;
     return sim;
   }
   hostTick() {
@@ -12997,9 +13029,9 @@ class UIManager {
       const squad = game.selection[squadKey];
       const heading = grid.closest('.select-col').querySelector('h3');
       heading.querySelector('.slot-target')?.remove();
+      const bar = document.createElement('span');
+      bar.className = 'slot-target';
       if (game.mode.startsWith('3v3') || (isRanked && squadKey === 'p1Squad')) {
-        const bar = document.createElement('span');
-        bar.className = 'slot-target';
         bar.textContent = '换位';
         squad.forEach((id, i) => {
           const button = document.createElement('button');
@@ -13014,8 +13046,26 @@ class UIManager {
           };
           bar.appendChild(button);
         });
-        heading.appendChild(bar);
       } else delete this.replaceSlot[squadKey];
+      const slot = this.replaceSlot[squadKey] ?? 0;
+      const roll = document.createElement('button');
+      roll.type = 'button';
+      roll.className = 'roll-slot';
+      roll.textContent = this.replaceSlot[squadKey] == null ? '随机首发' : '随机' + (slot+1) + '号';
+      roll.title = '随机替换第' + (slot+1) + '位，保留其他队员';
+      roll.onclick = () => {
+        if (heading.closest('[inert]') || (isRanked && squadKey === 'p2Squad')) return;
+        // Resolve once on the selecting device. Peers receive a normal, concrete pick.
+        const pool = this.rosterData.characters.filter(ch => !squad.includes(ch.id));
+        if (!pool.length) return;
+        const next = squad.slice();
+        next[slot] = pool[Math.floor(Math.random() * pool.length)].id;
+        game.selection[squadKey] = next;
+        delete this.replaceSlot[squadKey];
+        this._renderSelectScreen(game);
+      };
+      bar.appendChild(roll);
+      heading.appendChild(bar);
       grid.innerHTML = '';
       for (const ch of this.rosterData.characters) {
         const order = squad.indexOf(ch.id);
@@ -15813,6 +15863,10 @@ class GameController {
 
     this.world.addCharacter(this.p1);
     this.world.addCharacter(this.p2);
+    if (this.online.connected) {
+      this.world.camera.followSlot = this.online.guest ? 'p2' : 'p1';
+      this.world._updateCamera(0, true);
+    }
     this.input.clearAll();
     if (this.mode === 'training') {
       this.world.showSubtitle('演练模式 · 决斗场自由连招练习', 1.6);
