@@ -11219,6 +11219,7 @@ class OnlineDuel {
     this.matchGen=0;
     this.enqueuedFrame=this.highestSeen=0;
     this.lastReliableReq=null;
+    this.lastRepair=null;
     this.enqueuedPair=null;
     this.stepQueue=[];
     this.futureSteps=new Map();
@@ -11254,7 +11255,7 @@ class OnlineDuel {
       const url = new URL(location.href);
       url.search='';
       const route=$('netRoute').value;
-      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk24');
+      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk25');
       url.hash=(route==='relay'?'room':route)+'='+$('netCode').value;
       try {
         await navigator.clipboard.writeText(url.href);
@@ -11464,6 +11465,7 @@ class OnlineDuel {
     this.futureSteps.clear();
     this.enqueuedFrame=this.highestSeen=0;
     this.lastReliableReq=null;
+    this.lastRepair=null;
     this.enqueuedPair=null;
     this.guestAccum=0;
     this.lastReqAt=-Infinity;
@@ -11532,6 +11534,7 @@ class OnlineDuel {
     };
     const fail=msg=>{if(this.peer===peer)this.fail(msg)};
     const lost=()=>{
+      this.lastRepair=null;
       this.closeP2P();
       if (this.game.screen!=='battle') return fail('好友断开了连接，请重新建房。');
       this.recovering=true;
@@ -11957,6 +11960,7 @@ class OnlineDuel {
     this.matchGen = (this.matchGen || 0) + 1;
     this.highestSeen=0;
     this.lastReliableReq=null;
+    this.lastRepair=null;
     this.redraft=this.remoteDraft=this.pendingDraft=false;
     this.peerEnded=false;
     this.pendingAgain=null;
@@ -12037,10 +12041,16 @@ class OnlineDuel {
     this.conn.send(['req',this.enqueuedFrame,this.matchGen]);
   }
   _sendStepBatch(fromFrame, viaWs = false) {
+    // A delayed retry can arrive while an ordered replay is still in flight.
+    const prev = this.lastRepair;
+    if (prev && prev.conn === this.conn && fromFrame >= prev.from && fromFrame < prev.through) return;
     if (fromFrame < this.frame-this.fullHistory.length) return this.fail('缺失帧过多，请重新建房。');
-    const slice = this.fullHistory.filter(h => h.frame > fromFrame).slice(0, 24);
+    // A 24-step limit on the reliable path can't keep up above 400 ms RTT.
+    const reliable = viaWs || this.game.match.matchOver;
+    const slice = this.fullHistory.filter(h => h.frame > fromFrame).slice(0, reliable ? 300 : 24);
     if (!slice.length) return;
-    if (viaWs || this.game.match.matchOver) {
+    if (reliable) {
+      this.lastRepair = {conn:this.conn, from:fromFrame, through:this.frame};
       for (let i = 0; i < slice.length; i++) {
         const h = slice[i];
         this.conn?.send(i === 0 ? ['step', h.frame, h.ack, h.pair[0], h.pair[1], h.digest] : h.msg);
