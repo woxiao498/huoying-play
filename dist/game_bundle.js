@@ -8513,12 +8513,16 @@ class AssetManager {
     return res.json();
   }
 
-  async loadAtlas(id, jsonPath) {
+  async atlasPlan(id, jsonPath) {
     const data = await this.loadJson(jsonPath);
     if (!data.image) throw Error('缺少图集主图 ' + id);
     const sheets = new Set(Object.values(data.frames || {}).map(frame => frame.path).filter(Boolean));
     sheets.add(data.image);
-    await this.requireImages([...sheets]);
+    return { id, data, sheets: [...sheets] };
+  }
+
+  async loadAtlas({ id, data, sheets }, progress) {
+    await this.requireImages(sheets, progress);
     const img = this.images.get(data.image);
     const atlas = { id, image: img, data };
     this.atlases.set(id, atlas);
@@ -8702,15 +8706,18 @@ class AssetManager {
       if (item.hitSfx) audioSet.add(item.hitSfx);
     }
 
-    const total = atlasTasks.length + imgSet.size + audioSet.size;
+    const plans = await Promise.all(atlasTasks.map(([id, p]) => this.atlasPlan(id, p)));
+    const total = plans.reduce((n, plan) => n + plan.sheets.length, 0) + imgSet.size + audioSet.size;
     let done = 0;
     const bump = () => {
       done += 1;
       if (onProgress) onProgress(done, total);
     };
 
-    await Promise.all(atlasTasks.map(([id, p]) => this.loadAtlas(id, p).finally(bump)));
-    await this.requireImages([...imgSet], bump);
+    await Promise.all([
+      ...plans.map(plan => this.loadAtlas(plan, bump)),
+      this.requireImages([...imgSet], bump),
+    ]);
     await Promise.all([...audioSet].map((p) => this.preloadAudio(p).finally(bump)));
 
     return {
@@ -10811,7 +10818,7 @@ class PhoneDuel {
     const host=!!this.mode, status=$('netStatus');
     const primary=this.duel.endpoint, backup=this.duel.sgEndpoint;
     const unavailable='配对服务连接失败，请检查网络或改用「局域网互扫」。';
-    const blocked='直连失败，请连同一 Wi-Fi 或热点，或改用新加坡线路。';
+    const blocked='直连失败，请连同一 Wi-Fi 或热点，或改用「智能联机」。';
     const timeout=(ms,fn)=>{
       clearTimeout(this.timer);
       this.timer=setTimeout(fn,ms);
@@ -10904,10 +10911,10 @@ class PhoneDuel {
     if(!code)this.prepareScan();
     try {
       const Peer=window.RTCPeerConnection||window.webkitRTCPeerConnection;
-      if(!Peer)return this.fail('当前浏览器不支持局域网直连，请用系统浏览器打开或选择新加坡线路。');
+      if(!Peer)return this.fail('当前浏览器不支持局域网直连，请用系统浏览器打开或选择「智能联机」。');
       this.pc=new Peer({iceServers:[]});
       this.pc.onconnectionstatechange=()=>{
-        if(this.pc.connectionState==='failed') this.fail('局域网连接失败，请检查 Wi-Fi 设备隔离或更换热点。');
+        if(this.pc.connectionState==='failed') this.fail('局域网直连失败，请双方改选「智能联机」重新建房。');
       };
       if(this.mode) this.bind(this.pc.createDataChannel('duel',{ordered:true}));
       else this.pc.ondatachannel=e=>this.bind(e.channel);
@@ -11038,7 +11045,7 @@ class PhoneDuel {
       $('lanStep').textContent='正在建立直连';
       $('lanScan').hidden=$('lanPaste').hidden=true;
       $('netStatus').textContent='请保持两台手机在同一网络。';
-      if(!this.duel.connected)this.timer=setTimeout(()=>this.fail('直连超时，请检查设备隔离或更换热点后重试。'),18000);
+      if(!this.duel.connected)this.timer=setTimeout(()=>this.fail('直连超时，请换热点或双方改选「智能联机」重新建房。'),18000);
     }catch {
       if(this.active()){
         this.busy=false;
@@ -11192,7 +11199,7 @@ class OnlineDuel {
     this.endpoint=(location.protocol==='file:' && window.__TEST_RELAY__) || DUEL_RELAY;
     this.sgEndpoint=(location.protocol==='file:' && window.__TEST_RELAY__) || SG_RELAY;
     this.lan = false;
-    $('netRoute').value=this.sgEndpoint?'sg':'relay';
+    $('netRoute').value='auto';
     $('netSG').disabled=!this.sgEndpoint;
     $('netRoute').disabled=!this.endpoint;
     this.events=[];
@@ -11244,7 +11251,7 @@ class OnlineDuel {
       const url = new URL(location.href);
       url.search='';
       const route=$('netRoute').value;
-      if(route==='lan')url.searchParams.set('v','lan22');
+      if(route==='lan'||route==='auto')url.searchParams.set('v','net23');
       url.hash=(route==='relay'?'room':route)+'='+$('netCode').value;
       try {
         await navigator.clipboard.writeText(url.href);
@@ -11260,11 +11267,12 @@ class OnlineDuel {
     };
     const routeChanged = () => {
       const local=$('netRoute').value==='scan',lan=$('netRoute').value==='lan';
-      $('netCode').inputMode=lan?'numeric':'text';
-      $('netCode').placeholder=lan?'8 位数字房间码':'好友的 8 位房间码';
+      const smart=$('netRoute').value==='auto';
+      $('netCode').inputMode=lan||smart?'numeric':'text';
+      $('netCode').placeholder=lan||smart?'8 位数字房间码':'好友的 8 位房间码';
       this.dialog.classList.toggle('lan-choice',local);
       $('netJoin').textContent=local?'扫码加入':'加入房间';
-      $('netStatus').textContent=local?'同一 Wi-Fi 下，房主建房，好友点扫码加入。':lan?'同一 Wi-Fi 或热点，联网输码配对，对战走局域网。':'两边选择相同线路，请保持页面在前台。';
+      $('netStatus').textContent=smart?'双方选智能联机，输入 8 位数字。优先直连，连不上自动走中继。':local?'同一 Wi-Fi 下，房主建房，好友点扫码加入。':lan?'同一 Wi-Fi 或热点，联网输码配对，对战走局域网。':'两边选择相同线路，请保持页面在前台。';
     };
     $('netRoute').onchange=routeChanged;
     $('netOne').onclick = () => this.connect('1v1_pvp');
@@ -11283,7 +11291,7 @@ class OnlineDuel {
     window.addEventListener('pagehide', () => { if (this.peer) game.goTitle(); });
   }
   openInvite() {
-    const invite=location.hash.match(/^#(room|sg|direct|lan)=([a-f0-9]{8})$/i);
+    const invite=location.hash.match(/^#(room|sg|direct|lan|auto)=([a-f0-9]{8})$/i);
     if (!invite || this.peer || this.game.screen!=='title') return;
     $('netCode').value=invite[2];
     const route=invite[1].toLowerCase();
@@ -11306,6 +11314,7 @@ class OnlineDuel {
     this.p2pTimer=null;
     this.p2pActive=false;
     this.p2pTrying=false;
+    this.dropP2p=null;
     this.pendingIce=[];
     const dc=this.dc; this.dc=null;
     const pc=this.p2pPc; this.p2pPc=null;
@@ -11349,12 +11358,14 @@ class OnlineDuel {
         this.conn.send(['ping',performance.now(),'relay']);
       }
     };
+    this.dropP2p=dropP2p;
     const bindDc=ch=>{
       if (!active()) return;
       this.dc=ch;
       ch.onopen=()=>{
         if (!active()) return;
         clearTimeout(this.p2pTimer);
+        this.lastDirect=Date.now();
         this.p2pActive=true;
         this.hadP2p=true;
         this.p2pTrying=false;
@@ -11365,7 +11376,7 @@ class OnlineDuel {
       ch.onerror=dropP2p;
       ch.onmessage=e=>{
         if (!active() || typeof e.data!=='string') return;
-        this.last=Date.now();
+        this.lastDirect=this.last=Date.now();
         try { this.receive(JSON.parse(e.data),true); }
         catch(err) { console.warn('P2P消息错误',err); dropP2p(); }
       };
@@ -11374,7 +11385,7 @@ class OnlineDuel {
       if (active() && e.candidate) wsSend(['sig','ice',e.candidate.toJSON()]);
     };
     pc.onconnectionstatechange=()=>{
-      if (active() && ['failed','closed'].includes(pc.connectionState)) dropP2p();
+      if (active() && (['failed','closed'].includes(pc.connectionState) || (this.p2pActive && pc.connectionState==='disconnected'))) dropP2p();
     };
     pc.oniceconnectionstatechange=()=>{
       if (active() && pc.iceConnectionState==='failed') dropP2p();
@@ -11383,8 +11394,9 @@ class OnlineDuel {
       if (active() && !this.p2pActive) dropP2p();
     },6000);
     if (!this.guest) {
-      bindDc(pc.createDataChannel('duel-udp',{ ordered:false, maxRetransmits:0 }));
-      pc.createOffer()
+      try { bindDc(pc.createDataChannel('duel-udp',{ ordered:false, maxRetransmits:0 })); }
+      catch { return dropP2p(); }
+      Promise.resolve().then(()=>pc.createOffer())
         .then(offer=>active()?pc.setLocalDescription(offer):null)
         .then(()=>{ if (active() && pc.localDescription) wsSend(['sig','offer',pc.localDescription.toJSON()]); })
         .catch(dropP2p);
@@ -11484,19 +11496,28 @@ class OnlineDuel {
     $('netStatus').textContent = reason;
     this.dialog.showModal();
   }
-  connectRelay(mode,code,endpoint) {
+  connectRelay(mode,code,endpoint,smart=false) {
     const host=!!mode;
     const key=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
+    const candidates=new Set();
+    const cancelRace=()=>{
+      clearTimeout(peer.raceTimer);
+      for(const ws of candidates)ws.close();
+      candidates.clear();
+    };
     const peer=this.peer={destroy:()=>{
+      cancelRace();
       clearTimeout(peer.retry);
       peer.socket?.close();
     }};
     let retries=0, opened=false, created=false;
-    const coldStart=endpoint.endsWith('.onrender.com');
+    const roomId=digits=>smart?(0xb0000000+Number(digits)).toString(16):digits;
+    let coldStart=endpoint.endsWith('.onrender.com'), legacySig=false;
     const explain=()=>{
       if(this.connected) return '好友掉线超过 20 秒，请重新建房。';
       if(created) return '房间等待已满 5 分钟，请重新创建。';
       if(opened) return '已连接中继，但没收到房间确认。请双方刷新后重试。';
+      if(smart)return '无法连接房间服务。换网络重试，或在同一热点下选「局域网互扫」。';
       return '当前网络连不上公网中继。请双方切换到同一条备用线路后重新建房。';
     };
     const fail=msg=>{if(this.peer===peer)this.fail(msg)};
@@ -11504,14 +11525,22 @@ class OnlineDuel {
       this.closeP2P();
       if (this.game.screen!=='battle') return fail('好友断开了连接，请重新建房。');
       this.recovering=true;
+      this.gapSince=null;
       this.game.input.clearAll();
       this.status('网络中断 · 正在重连',true);
     };
-    const dial=()=>{
+    const showCode=()=>{
+      created=true;
+      $('netCode').value=code.toUpperCase();
+      $('netInvite').hidden=location.protocol!=='https:';
+      $('netStatus').textContent='房间码 '+code.toUpperCase()+' · 等待好友加入';
+    };
+    const dial=(winner=null)=>{
       if (this.peer!==peer) return;
       let socket;
       try {
-        socket=peer.socket=new WebSocket(endpoint+'/v3/'+code+'/'+(host?'host':'guest'));
+        socket=peer.socket=winner||new WebSocket(endpoint+'/v3/'+roomId(code)+'/'+(host?'host':'guest'));
+        peer.dialAt=Date.now();
       } catch {
         return fail('浏览器无法启动 WebSocket，请用系统浏览器打开。');
       }
@@ -11520,7 +11549,14 @@ class OnlineDuel {
       const conn=this.conn={
         get open(){return socket.readyState===1},
         dataChannel:socket,
-        send:msg=>{if(active()&&conn.open)socket.send(JSON.stringify(msg))},
+        send:msg=>{
+          if(!active()||!conn.open)return;
+          // Older relays forward ready messages but have no dedicated signaling opcode.
+          if(legacySig && msg[0]==='sig'){
+            const packet=JSON.stringify(['ready','rtc',msg[1],msg[2]]);
+            if(new TextEncoder().encode(packet).length<=4096)socket.send(packet);
+          }else socket.send(JSON.stringify(msg));
+        },
         close:()=>{this.closeP2P();socket.close()}
       };
       socket.onopen=()=>{
@@ -11535,37 +11571,41 @@ class OnlineDuel {
         if(this.peer!==peer)return;
         if(created && !this.connected)return fail('等待时房间连接已中断，请重新建房。');
         if(!this.connected && ++retries>(coldStart?10:2))return fail(explain());
-        peer.retry=setTimeout(dial,!this.connected&&coldStart?Math.min(10000,1500*retries):900);
+        peer.retry=setTimeout(dial,this.connected?350:coldStart?Math.min(10000,1500*retries):900);
       };
       socket.onmessage=event=>{
         if(!active())return;
         try{
           const msg=JSON.parse(event.data);
+          if(smart && msg[0]==='ready' && msg[1]==='rtc'){
+            if(legacySig)this.handleSig(msg[2],msg[3],m=>conn.send(m));
+            return;
+          }
           this.last=Date.now();
           switch(msg[0]){
             case 'error':
               return fail(({busy:'房间已满或房间码被占用。',missing:'房间不存在或已关闭。'})[msg[1]]||'连接被拒绝，请重新建房。');
-            case 'created':
-              created=true;
-              $('netCode').value=code.toUpperCase();
-              $('netInvite').hidden=location.protocol!=='https:';
-              $('netStatus').textContent='房间码 '+code.toUpperCase()+' · 等待好友加入';
-              return;
+            case 'created':return showCode();
             case 'paired':
-              this.canSig=msg[1]==='sig';
+              legacySig=smart && msg[1]!=='sig';
+              this.canSig=legacySig || msg[1]==='sig';
               if(host){conn.send(['mode',mode]);this.select(mode)}
               if(this.canSig && host) this.startP2P(m=>conn.send(m));
               return;
             case 'waiting':return;
             case 'lost':return lost();
             case 'back':
-              this.canSig=msg[1]==='sig';
+              this.closeP2P();
+              legacySig=smart && msg[1]!=='sig';
+              this.canSig=legacySig || msg[1]==='sig';
               this.recovering=true;
               if(!host) {
                 this.flushStepQueue();
+                this.futureSteps.clear();
+                this.gapSince=null;
                 conn.send(['resume',this.frame]);
               }
-              if(this.canSig) this.startP2P(m=>conn.send(m));
+              // Keep recovery on one ordered stream until the digest is confirmed.
               return;
             case 'sig':
               if(this.canSig) this.handleSig(msg[1],msg[2],m=>conn.send(m));
@@ -11574,14 +11614,71 @@ class OnlineDuel {
           }
         }catch(err){console.warn('联机消息错误',err);fail('数据校验失败，请双方刷新后重试。')}
       };
+      if(winner)showCode();
+    };
+    // Publish only a confirmed room. Its high digit pins joins and reconnects to the winner.
+    const race=()=>{
+      if(this.peer!==peer)return;
+      $('netStatus').textContent=retries?'重新连接房间服务，备用线路首次唤醒约需一分钟…':'正在自动选线并创建房间…';
+      const retry=()=>{
+        cancelRace();
+        peer.retry=setTimeout(race,Math.min(5000,800*++retries));
+      };
+      for(const ep of new Set([this.endpoint,this.sgEndpoint])){
+        const digits=String(Number(code)%50000000+(ep===this.sgEndpoint?50000000:0)).padStart(8,'0');
+        let ws;
+        try { ws=new WebSocket(ep+'/v3/'+roomId(digits)+'/host'); } catch { continue; }
+        candidates.add(ws);
+        const active=()=>this.peer===peer && candidates.has(ws);
+        ws.onopen=()=>{if(active())ws.send(JSON.stringify(['hello',key,false,'p2p']))};
+        ws.onclose=()=>{
+          if(!active())return;
+          candidates.delete(ws);
+          if(!candidates.size)retry();
+        };
+        ws.onmessage=event=>{
+          if(!active())return;
+          let reply;
+          try{reply=JSON.parse(event.data)}catch{}
+          if(reply?.[0]!=='created'){ws.close();return}
+          candidates.delete(ws);
+          cancelRace();
+          endpoint=ep;
+          code=digits;
+          coldStart=ep.endsWith('.onrender.com');
+          opened=true;
+          this.last=Date.now();
+          dial(ws);
+        };
+      }
+      if(!candidates.size)return fail('浏览器无法启动 WebSocket，请用系统浏览器打开。');
+      peer.raceTimer=setTimeout(retry,30000);
     };
     this.last=Date.now();
     this.watch=setInterval(()=>{
       const age=Date.now()-this.last;
-      if(age>(!this.connected && created ? 300000 : this.connected ? 20000 : coldStart ? 90000 : 12000))
+      if(age>(!this.connected && created ? 300000 : this.connected ? 20000 : coldStart || (smart && host) ? 90000 : 12000))
         return fail(explain());
+      if(smart && host && !created && age>5000 && !retries)$('netStatus').textContent='正在唤醒房间服务，首次可能需要约一分钟…';
+      if(this.recovering && peer.socket?.readyState===0 && Date.now()-peer.dialAt>5000){
+        // A stalled handshake must not consume the entire reconnect window.
+        const stale=peer.socket;
+        peer.socket=null;
+        stale.close();
+        dial();
+      }
       if(!this.connected||this.recovering)return;
-      if(age>4500 && this.conn?.open){this.conn.close();return}
+      // Mobile networks can silently blackhole UDP while the channel still reports open.
+      if(this.p2pActive && Date.now()-this.lastDirect>2400)this.dropP2p?.();
+      // Don't spend the recovery window waiting for the WebSocket close handshake.
+      if(peer.socket?.readyState===2 || (age>4500 && this.conn?.open)){
+        const stale=peer.socket;
+        peer.socket=null;
+        stale.close();
+        lost();
+        if(this.peer===peer)dial();
+        return;
+      }
       if(this.p2pActive && this.dc?.readyState==='open'){
         try { this.dc.send(JSON.stringify(['ping',performance.now(),'p2p'])); } catch {}
         if(++this.kaTick%10===0) this.conn?.send(['ping',0,'ka']);
@@ -11590,7 +11687,7 @@ class OnlineDuel {
       }
       if(age>1800)this.status('网络波动 · 等待好友',true);
     },1000);
-    dial();
+    if(smart && host)race();else dial();
   }
   connect(mode,attempt=0) {
     if ($('netRoute').value==='scan') {
@@ -11604,10 +11701,11 @@ class OnlineDuel {
       return;
     }
     const lan=$('netRoute').value==='lan';
+    const smart=$('netRoute').value==='auto';
     const random=mode?crypto.getRandomValues(new Uint32Array(1))[0]:0;
-    const code=mode?(lan?String(random%100000000):random.toString(16)).padStart(8,'0')
+    const code=mode?(lan||smart?String(random%100000000):random.toString(16)).padStart(8,'0')
                    :$('netCode').value.trim().toLowerCase();
-    if(lan && !/^\d{8}$/.test(code)){
+    if((lan||smart) && !/^\d{8}$/.test(code)){
       $('netStatus').textContent='请输入 8 位数字房间码。';
       return;
     }
@@ -11629,6 +11727,7 @@ class OnlineDuel {
       this.peer.begin(code);
       return;
     }
+    if(smart)return this.connectRelay(mode,code,Number(code)<50000000?this.endpoint:this.sgEndpoint,true);
     if($('netRoute').value==='sg'){
       if (!this.sgEndpoint) return this.fail('请刷新游戏后使用新加坡线路。');
       return this.connectRelay(mode,code,this.sgEndpoint);
@@ -11751,12 +11850,12 @@ class OnlineDuel {
     this.game.goSelect(mode);
     this.cols = [...document.querySelectorAll('.select-col')];
     this.cols[this.guest ? 0 : 1].inert = true;
-    $('btnStartDuel').textContent = '准备就绪';
+    this.game.ui._updateStartLabel(this.game);
     this.share();
     this.label();
   }
   label() {
-    const link = this.lan ? ' · 局域网' : this.p2pActive ? ' · P2P直连' : this.p2pTrying ? ' · P2P打洞中' : '';
+    const link = this.lan ? ' · 局域网' : this.p2pActive ? ' · P2P直连' : this.p2pTrying ? ' · 尝试直连' : this.peer?.socket ? ' · 中继' : '';
     $('netInfo').textContent = this.game.mode.slice(0,3) + (this.guest ? ' · 你是 2P（右）' : ' · 你是 1P（左）') +
       link + (this.otherReady ? ' · 对方已准备' : ' · 对方选人中');
     $('p2ColTitle').textContent = '2P 出战阵容';
@@ -11786,8 +11885,12 @@ class OnlineDuel {
     $('stagePick').disabled=this.guest;
     this.label();
   }
+  assetsReady() {
+    const g=this.game;
+    return g.assets.battleReport && g.assets.battleKey===JSON.stringify(g.battlePlan());
+  }
   ready() {
-    if (this.locked || !this.conn?.open || !this.game.assets.battleReport) return;
+    if (this.locked || !this.conn?.open || !this.assetsReady()) return;
     this.share();
     this.locked = true;
     this.cols[this.guest ? 1 : 0].inert = true;
@@ -11798,9 +11901,10 @@ class OnlineDuel {
     this.begin();
   }
   begin() {
-    if (!this.locked || !this.otherReady || this.game.screen !== 'select' || !this.game.assets.battleReport) return;
+    if (!this.locked || !this.otherReady || this.game.screen !== 'select' || !this.assetsReady()) return;
     const key = this.matchKey();
     if (this.guest) {
+      if(this.loadedKey===key)return;
       this.loadedKey = key;
       this.conn.send(['ready','loaded',this.roomRevision,key]);
       return;
@@ -11883,6 +11987,7 @@ class OnlineDuel {
   }
   _requestMissingFrames() {
     const now = performance.now();
+    if (this.recovering || !this.conn?.open) return;
     if (this.gapSince == null) this.gapSince=now;
     if (now-this.gapSince>5000) return this.fail('补帧超时，请重新建房。');
     if (now - this.lastReqAt < 60) return;
@@ -12013,6 +12118,7 @@ class OnlineDuel {
       }
       this.conn.send(['resumed',this.frame,battleDigest(g)]);
       this.recovering=false;
+      if(this.canSig)this.startP2P(m=>this.conn.send(m));
       this.sendEndState();
       this.status('已恢复连接');
       return;
@@ -12021,6 +12127,7 @@ class OnlineDuel {
       this.flushStepQueue();
       if (this.frame!==a || b!==battleDigest(g)) return this.fail('恢复校验失败，请重新建房。');
       this.recovering=false;
+      if(this.canSig)this.startP2P(m=>this.conn.send(m));
       this._replayKeys();
       this.pending=[];
       this.futureSteps.clear();
@@ -12082,7 +12189,7 @@ class OnlineDuel {
       }
       if (op === 'start' && this.guest && this.locked && this.otherReady) {
         if (b !== this.roomRevision) return;
-        if (a !== this.loadedKey || a !== this.matchKey()) return this.fail('开战清单不一致，请重新建房。');
+        if (!this.assetsReady() || a !== this.loadedKey || a !== this.matchKey()) return this.fail('开战清单不一致，请重新建房。');
         this.matchGen = b - 1;
         this.start();
       }
@@ -12376,6 +12483,8 @@ class UIManager {
       await task;
       if (this.loadTicket !== ticket) return false;
       this.setLoadingProgress(1, 1);
+      // A remote pick or map change may finish loading after both ready packets.
+      if (this.game.online.connected && this.game.screen === 'select') this.game.online.begin();
       return true;
     } catch (err) {
       if (this.loadTicket !== ticket) return false;
@@ -12384,7 +12493,7 @@ class UIManager {
       $('loadingStatus').textContent = '战斗资源未就绪';
       return false;
     } finally {
-      if (this.loadTicket === ticket && !this.game.online.locked) start.disabled = false;
+      if (this.loadTicket === ticket && (!this.game.online.locked || this.battleError)) start.disabled = false;
       if (this.game.screen === 'select') this._updateStartLabel(this.game);
     }
   }
@@ -15333,7 +15442,8 @@ class GameController {
 
   battlePlan(mode = this.mode) {
     const opponent = this.prepareOpponent(mode);
-    if (this.online.connected || this.online.lan || this.assets.isFileProtocol) return null;
+    // Keep offline QR pairing fully playable once the page loses internet.
+    if ((this.online.lan && !this.online.peer?.byCode) || this.assets.isFileProtocol) return null;
     const count = mode === 'ranked' || mode.startsWith('3v3') ? 3 : 1;
     const ids = [...new Set([this.selection.p1Squad, opponent?.squad || this.selection.p2Squad]
       .flatMap(team => team.slice(0, count)))].sort();
@@ -15904,6 +16014,8 @@ class GameController {
       }
     }
 
+    // A sync failure during guestTick may already have returned to the lobby.
+    if (this.screen !== 'battle' || !this.world) return;
     const view = this.online.guest ? this.online.preview() : this.world;
     this.renderer.renderBattle(view, this.paused || this.reviewPaused ? 0 : dt);
     this.ui.updateBattleHud(this);
