@@ -11283,7 +11283,7 @@ const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
-const DUEL_RULES = 'hk31';
+const DUEL_RULES = 'hk32';
 class OnlineDuel {
   constructor(game) {
     this.game = game;
@@ -11344,7 +11344,7 @@ class OnlineDuel {
       const url = new URL(location.href);
       url.search='';
       const route=$('netRoute').value;
-      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk31');
+      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk32');
       url.hash=(route==='relay'?'room':route)+'='+$('netCode').value;
       try {
         await navigator.clipboard.writeText(url.href);
@@ -16479,6 +16479,9 @@ class GameController {
 
   /* ===== src/duel-features.js ===== */
 class DuelFeatures {
+  // IDs 0–5 are the existing saved quick messages, independent of the pat.
+  static PAT=6;
+  static cooldown(id){return id===DuelFeatures.PAT?300:2000}
   constructor(g){
     this.g=g;
     this.flags=0;
@@ -16489,12 +16492,28 @@ class DuelFeatures {
     this.hud=$('duelFaces');
     this.menu=$('faceMenu');
     this.hud.onpointerdown=e=>e.stopPropagation();
-    $('faceToggle').onclick=()=>this.toggle();
+    const button=$('faceToggle');
+    button.oncontextmenu=e=>e.preventDefault();
+    button.onpointerdown=e=>{
+      if(e.button!==0)return;
+      this.longPress=false;
+      clearTimeout(this.holdTimer);
+      this.holdTimer=setTimeout(()=>{this.longPress=true;this.toggle()},450);
+    };
+    button.onpointerup=button.onpointerleave=button.onpointercancel=()=>clearTimeout(this.holdTimer);
+    button.onclick=e=>{
+      if(e.detail && this.longPress)return;
+      if(!this.menu.hidden)this.toggle();
+      else this.sendFace(DuelFeatures.PAT);
+    };
     $('rankPractice').onclick=()=>this.rankMenu();
     window.addEventListener('keydown',e=>{
       if(!this.active()||e.repeat||e.ctrlKey||e.metaKey||e.altKey||e.target.closest?.('input,textarea,select,[contenteditable]'))return;
       if(Object.values(g.input.keybinds).some(keys=>Object.values(keys).includes(e.code)))return;
-      if(e.code==='KeyT')this.toggle();
+      if(e.code==='KeyT'){
+        if(e.shiftKey||!this.menu.hidden)this.toggle();
+        else this.sendFace(DuelFeatures.PAT);
+      }
       else if(/^Digit[1-6]$/.test(e.code))this.choose(Number(e.code[5])-1);
       else return;
       e.preventDefault();e.stopImmediatePropagation();
@@ -16563,9 +16582,10 @@ class DuelFeatures {
     return true;
   }
   reset(){
+    clearTimeout(this.holdTimer);this.longPress=false;
     this.menu.hidden=true;this.swap=null;
     this.hud.querySelectorAll('.faceBubble').forEach(el=>el.remove());
-    this.sent=this.received=-Infinity;
+    this.nextSend=this.nextReceive=-Infinity;
   }
   active(){
     const g=this.g;
@@ -16599,20 +16619,34 @@ class DuelFeatures {
       }
       this.render();return;
     }
-    const o=this.g.online,id=this.binds[i];
-    if(!o.conn?.open||o.recovering||performance.now()-this.sent<2000)return;
+    this.sendFace(this.binds[i]);
+  }
+  sendFace(id){
+    const o=this.g.online;
+    if(!this.active()||!o.conn?.open||o.recovering||performance.now()<this.nextSend)return;
     o.conn.send(['ready','emote',o.matchGen,id]);
-    this.sent=performance.now();this.menu.hidden=true;this.bubble(id,false);
+    this.nextSend=performance.now()+DuelFeatures.cooldown(id);
+    this.menu.hidden=true;this.bubble(id,false);
   }
   receive(gen,id){
-    if(!this.active()||gen!==this.g.online.matchGen||this.muted||!Number.isInteger(id)||!this.faces[id]||performance.now()-this.received<2000)return;
-    this.received=performance.now();this.bubble(id,true);
+    if(!this.active()||gen!==this.g.online.matchGen||this.muted||!Number.isInteger(id)||
+       (id!==DuelFeatures.PAT&&!this.faces[id])||performance.now()<this.nextReceive)return;
+    this.nextReceive=performance.now()+DuelFeatures.cooldown(id);
+    this.bubble(id,true);
   }
   bubble(id,remote){
-    const el=document.createElement('span'),side=this.g.online.guest!==remote?'p2':'p1';
+    const pat=id===DuelFeatures.PAT,side=this.g.online.guest!==remote?'p2':'p1';
+    const el=document.createElement(pat?'img':'span');
+    this.hud.querySelector('.faceBubble.'+side)?.remove();
     el.className='faceBubble '+side+(remote?' remote':'');
-    el.textContent=this.faces[id];this.hud.append(el);
-    setTimeout(()=>el.remove(),1800);
+    if(pat){
+      el.classList.add('pat');el.alt='摸头';el.src='assets/ui/emote-pat.png';
+      el.onanimationend=el.onanimationcancel=()=>el.remove();
+    }else{
+      el.textContent=this.faces[id];
+      setTimeout(()=>el.remove(),1800);
+    }
+    this.hud.append(el);
   }
 }
 

@@ -1572,14 +1572,35 @@ body.arenaLeft .wheel-btn{scale:-1 1}
 body.arenaLeft.mobile-compact .training-dock{left:56%}
 
 /* The touch button lives inside the rotating HUD. Never cover the movement pad. */
-#duelFaces{display:none;position:absolute;inset:0;pointer-events:none;z-index:40}
+#duelFaces{display:none;position:absolute;inset:0;pointer-events:none;z-index:40;container-type:size}
 .netplay #duelFaces{display:block}
-#duelFaces button,.faceBubble{background:#21181bed;border:1px solid #e6b965;color:#ffedcc;font:bold clamp(11px,1.2vw,16px) system-ui;border-radius:6px;padding:5px 9px}
-#faceToggle{position:absolute;top:19%;left:50%;transform:translateX(-50%);opacity:.86}
+#faceMenu button,span.faceBubble{background:#21181bed;border:1px solid #e6b965;color:#ffedcc;font:bold clamp(11px,1.2vw,16px) system-ui;border-radius:6px;padding:5px 9px}
+/* level4 uses a 600-high control canvas and a separate 1080-high HUD. */
+#faceToggle{position:absolute;top:40%;left:max(26px,8.833cqh);transform:translate(-50%,-50%);display:grid;place-items:center;width:max(44px,8.333cqh);aspect-ratio:1;background:none;border:0;touch-action:none;cursor:pointer}
+body.arenaLeft #faceToggle{left:auto;right:max(26px,8.833cqh);transform:translate(50%,-50%)}
+#faceToggle img{width:max(30px,8.333cqh);height:auto;pointer-events:none}
+#faceToggle:active img{transform:scale(.92)}
 #faceMenu:not([hidden]){display:grid;grid-template-columns:1fr 1fr;gap:4px;position:absolute;top:29%;left:50%;transform:translateX(-50%);padding:7px;background:#160f12d9;border-radius:9px;pointer-events:auto}
 #faceMenu button{white-space:nowrap;min-height:30px}
 #faceMenu button:active,#arenaContent button[aria-pressed=true]{background:#862825;color:white}
 .faceBubble{position:absolute;top:21%;font-size:clamp(13px,1.7vw,21px)}
 .faceBubble.p1{left:12%}
 .faceBubble.p2{right:12%}
+/* 摸头.anim at 60 Hz. The scale peaks on frame 4 and settles on 6.
+   Both Unity curves have flat tangents. Fade only over frames 13–16. */
+.faceBubble.pat{width:14.931cqh;height:auto;top:max(18.519%,calc(58px + 8.86cqh));pointer-events:none;animation:headPat calc(16s / 60) cubic-bezier(.333333,0,.666667,1) both}
+.faceBubble.pat.p1{left:25.926cqh;translate:-50% -50%}
+.faceBubble.pat.p2{right:20.648cqh;translate:50% -50%}
+/* Leave room for the top summon button even at the peak scale. */
+@container (max-height:400px){
+  body:not(.arenaLeft) .hud-mobile .faceBubble.pat.p2{right:calc(84px + 10cqh)}
+  body.arenaLeft .hud-mobile .faceBubble.pat.p1{left:calc(84px + 10cqh)}
+}
+@keyframes headPat{
+  0%{transform:scale(.333333);opacity:1}
+  25%{transform:scale(1.333333)}
+  37.5%{transform:scale(1)}
+  81.25%{opacity:1}
+  100%{transform:scale(1);opacity:0}
+}
 #rankPractice{align-self:center;flex-shrink:0}
