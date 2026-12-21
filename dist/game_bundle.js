@@ -11259,7 +11259,7 @@ class OnlineDuel {
       const url = new URL(location.href);
       url.search='';
       const route=$('netRoute').value;
-      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk28');
+      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk29');
       url.hash=(route==='relay'?'room':route)+'='+$('netCode').value;
       try {
         await navigator.clipboard.writeText(url.href);
@@ -11701,8 +11701,11 @@ class OnlineDuel {
       if(age>(!this.connected && created ? 300000 : this.connected ? 20000 : smart && host && !onlyHK ? 30000 : 12000))
         return fail(explain());
       if(smart && host && !onlyHK && !created && age>5000 && !retries)$('netStatus').textContent='仍在连接房间服务，请稍候…';
-      if(this.recovering && peer.socket?.readyState===0 && Date.now()-peer.dialAt>5000){
-        // A stalled handshake must not consume the entire reconnect window.
+      // Retry a guest handshake only before hello. Never rejoin an already
+      // registered seat as a new guest, or extend the original join deadline.
+      const stalledJoin=!host && !opened && !this.connected && retries===0;
+      if((this.recovering || stalledJoin) && peer.socket?.readyState===0 && Date.now()-peer.dialAt>=5000){
+        if(stalledJoin)retries++;
         const stale=peer.socket;
         peer.socket=null;
         stale.close();
