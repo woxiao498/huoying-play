@@ -3319,13 +3319,22 @@ class CharacterEntity {
     if(this.kit?.dragonUlt?.(this,world,ctx))return true;
     if(this.charId==='madara' && this.kitState.susano)return false;
     if (this.kit?.useUlt) return this.kit.useUlt(this, world, ctx);
+    // Video variant: four orbs can break an ordinary hit reaction, never a
+    // grab, knockdown, or ultimate. A buffered tap survives normal hitstop.
+    const escape=this.charId==='madara' && this.ultPoints>=4 && !this.lastHitByUlt &&
+      (this.hitState==='僵直'||this.hitState==='浮空') && !this.isDead && this.hp>0;
     if (
       this.ultPoints < this.ultUnlockPoints ||
-      this.hitState !== '无' ||
-      (this.attackState !== '无' && !this.cancel.ult) ||
+      (!escape && (this.hitState !== '无' || (this.attackState !== '无' && !this.cancel.ult))) ||
       this.isFrozen
     ) {
       return false;
+    }
+    if(escape){
+      this.hitState='无';this.hitstunTimer=0;
+      this.isAdsorbed=this.isKnockedBack=this.canStandUp=false;
+      this.hardStop();this.storedKbSpeed=0;
+      this._resetProtection();world.onComboReset?.(this.team);
     }
     this.enterAttackStage('奥义', '奥义', 0, true, world);
     this.ultPoints = 0;
@@ -3707,7 +3716,7 @@ class BattleWorld {
       cutin: customCutin || ch.config?.cutin || ch.config?.portrait,
       team: ch.team,
       elapsed: 0,
-      duration: 1.4,
+      duration: ch.charId==='kurama' ? .46 : 1.4,
     };
     this.playSfx('assets/audio/sfx_ult_shatter.mp3');
   }
@@ -9722,6 +9731,21 @@ class GameRenderer {
     // Resolve authentic Unity built-in child VFX scene for this character animation (exact PPU, offset, scale!)
     const vfxPref = CHAR_VFX_PREFIX[ch.charId];
     if(ch.charId==='madara' && ch.kitState.finisher)return;
+    if(ch.charId==='kurama' && ch.attackState===ch.currentAnim && ch.hitState==='无'){
+      const t=ch.animTime,dir=ch.facing;
+      const scene=(name,clock,x,y,scale)=>drawUnityScene(ctx,this.assets,
+        this.assets.unityVfxScenes['kurama:'+name],clock,x,y,dir,cam,this._w2sBound,ppuScreen,
+        {scaleX:scale,scaleY:scale});
+      if(ch.currentAnim==='奥义长按'){
+        scene('奥义长按',t*4.43333/4,ch.baseX-dir*1.5,ch.baseY,.9);
+        return;
+      }
+      if(ch.currentAnim==='奥义' && t>.615 && t<5.08){
+        if(t<2.77)scene('奥义前段',(t-.615)*3.95/2.155,cam.x+dir*(14-ctx.canvas.width/(2*ppuScreen)),cam.y+4.1,.76);
+        else scene('奥义中段',(t-2.77)*4.75/2.31,(ch.kitState.action?.impact??ch.baseX)-dir*2,ch.baseY+5,.64);
+        return;
+      }
+    }
     const childPose=ch.charId==='madara' && ch.kitState.susano && ch.currentAnim==='待机'?'待机（须佐）':ch.currentAnim;
     const childKey = vfxPref ? vfxPref+':'+childPose : null;
     const childScene = childKey ? this.assets.unityVfxScenes?.[childKey] : null;
@@ -11283,7 +11307,7 @@ const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
-const DUEL_RULES = 'hk32';
+const DUEL_RULES = 'hk33';
 class OnlineDuel {
   constructor(game) {
     this.game = game;
@@ -11344,7 +11368,7 @@ class OnlineDuel {
       const url = new URL(location.href);
       url.search='';
       const route=$('netRoute').value;
-      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk32');
+      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk33');
       url.hash=(route==='relay'?'room':route)+'='+$('netCode').value;
       try {
         await navigator.clipboard.writeText(url.href);
@@ -13416,7 +13440,8 @@ class UIManager {
       }
     } else if(local.charId==='madara'){
       if(s.finisher)note='须佐终结';
-      else if(local.attackState==='须佐结束')note='须佐解除';
+      else if(local.attackState==='须佐结束')note=local.cancel.s1?'可接技能或普攻':'须佐解除';
+      else if(['僵直','浮空'].includes(local.hitState)&&local.ultPoints>=4&&!local.lastHitByUlt)note='四豆 · 奥义开须佐';
       else if(local.attackState==='奥义')note=s.action?.finish?'须佐终结':
         local.command?.held.ultimate?'按住终结 · '+Math.max(0,2.2-local.animTime).toFixed(1)+'s':'须佐变身';
       else if(s.susano)note=s.boost>0?'须佐 '+Math.ceil(s.boost)+'s':'收招后解除';
@@ -13429,7 +13454,10 @@ class UIManager {
       if(local.attackState==='一技能丸跑')note='蓄丸 · 普攻出招';
       if(local.attackState==='二技能针普')note='针地藏 · 普攻提前解除';
     } else if(foxWindow(local)){
-      action='追击'; note=local.cd.s1<=0?'一技尾兽玉 · 二技续段':'二技续段';
+      action='狐头'; note=local.cd.s1<=0?'一技尾兽玉 · 二技爪击':'二技爪击';
+    } else if(local.charId==='kurama'){
+      if(local.attackState==='奥义长按')note='连炮 '+s.action.shots.length+'/4 · 左下右选区';
+      else if(local.attackState==='一技能1段'&&local.animTime<.267)note='滑普攻 · 尾兽玉';
     } else if(local.charId==='white_mask'){
       if(s.inKamuiSpace)note='神威空间 '+Math.ceil(world.kamuiTime)+'s';
       else if(s.spaceEligible && s.kamuiGrabTimer>0 && !world.kamuiSpaceActive &&
@@ -13539,7 +13567,7 @@ class UIManager {
       const fox=foxWindow(ch);
       const s2MultiActive = fox || ch.s2Stage2Timer > 0 || ch.s2Stage3Timer > 0;
       const s2Secs=fox?ch.kitState.follow:ch.yellowSecs?.s2||0;
-      const s2Ratio=fox?s2Secs/1.6:ch.yellowBars.s2;
+      const s2Ratio=fox?s2Secs/.8:ch.yellowBars.s2;
 
       setCd(`${pcP}CdS1`, ch.cd.s1, s1MultiActive);
       setCd(`${pcP}CdS2`, ch.cd.s2, s2MultiActive);
@@ -14165,7 +14193,7 @@ const expansionKits = (() => {
     kurama: [
       skill('一技能1段', 9, [.27,.53,.8,1.13], 730, 7),
       skill('二技能1段', 10, [.2,.4], 480, 5, {dash: 8, follow: skill('子技能二1段',0,[.27,.61,1.35],420,7)}),
-      [4,[.31,1,1.85,2.77,3.69]]],
+      [4,[]]],
     lee: [
       skill('一技能1段', 8, [.25,.37], 440, 4, {dash: 6, follow: skill('一技能2段',0,[.17,.37,.67],390,5)}),
       skill('二技能', 7, [.1,.18], 540, 4, {dash: 5}),
@@ -14287,6 +14315,7 @@ const expansionKits = (() => {
       if(s.boost<1e-6 && ch.attackState==='无' && ch.hitState==='无'){
         leaveSusano(ch);
         begin(ch,w,clip('须佐结束'),'退场');
+        s.action.fromSusano=true;
       }
     }
     // The owner disappears during the separate finisher timeline. Resume
@@ -14440,6 +14469,9 @@ const expansionKits = (() => {
   function madaraEvent(ch,name,code,w){
     if(ch.hitState!=='无'||ch.attackState!==name)return;
     const a=ch.kitState.action;
+    if(name==='须佐结束' && code===3 && a?.fromSusano){
+      ch.cancel.s1=ch.cancel.s2=ch.cancel.attack=true;
+    }
     if(name==='组合技'){
       const tag='解斑组合技抓取';
       if(code===11){
@@ -14577,12 +14609,70 @@ const expansionKits = (() => {
       s.action.combo=true;
       return true;
     }
-    begin(ch,w,slot===1?skill('子技能一1段',0,[.25,.6,1.15],550,10):kits.kurama[1].follow,
+    begin(ch,w,slot===1?clip('子技能一1段'):kits.kurama[1].follow,
       '二技能',ch.config.audio.a3);
     return true;
   }
   function sub(ch,w,ctx) {
     return ch.charId==='kurama' && ctx.justPressed && ch.kitState.lock<=0 && followFox(ch,w,1);
+  }
+  function foxEffect(ch,w,name,x,duration,scale=1){
+    w.spawnPureVfx(name,x,ch.baseY,ch.facing,{unitySceneKey:'kurama:'+name,duration,scale});
+  }
+  function foxBlast(ch,w,x,width,dmg,last,extra={}){
+    const reaction=last?{eff:'击飞',param:10,anim:'空中受击1'}:
+      {eff:'僵直',param:.45,anim:'地面受击1'};
+    return w.spawnAttackBox({owner:ch,label:ch.attackState,x,y:ch.baseY,w:width,h:12,airRange:[0,15],
+      duration:.06,oncePerTarget:true,dmg,orbType:'奥义',power:3,vsStand:reaction,vsAir:reaction,
+      vsGround:reaction,hitstop:last?.1:.025,shakeType:'单次',shakeParam:last?3:1,
+      hitVfxType:'打击',hitVfxParam:last?4:1,hitFilter:'闪白',...extra});
+  }
+  // The first three shots lock a world-space lane when fired. The separate
+  // explosion clips land later, so changing direction cannot steer old shots.
+  function foxBarrage(ch,w,a,t){
+    const width=(WORLD.MAP_X_MAX-WORLD.MAP_X_MIN)/3;
+    const i=a.shots.length;
+    if(t+1e-5>=[.267,1,1.733,2.533][i]){
+      const zone=ch.inputDir.y<0?0:Math.sign(ch.inputDir.x);
+      const last=i===3,x=last?0:width*zone;
+      const n=last?4:zone+2;
+      foxEffect(ch,w,'奥义长按爆炸'+n,x,last?3.05:2.05,last?.8:.6);
+      a.shots.push({x,n,t,index:0});
+    }
+    for(const shot of a.shots){
+      const last=shot.n===4;
+      const beats=last?[.5,.66,.82,1,1.15,1.3]:shot.n===3?[.6,.85,1.1]:[.6,.8,1];
+      if(t-shot.t+1e-5>=beats[shot.index]){
+        const end=++shot.index===beats.length;
+        foxBlast(ch,w,shot.x,last?width*3:width,last?(end?300:105):(end?155:110),end&&last);
+      }
+    }
+  }
+  function foxEvent(ch,w,name,code){
+    const a=ch.kitState.action,dir=ch.facing;
+    if(!a||a.move.anim!==name)return;
+    if(name==='仙人模式' && code===2){
+      foxBlast(ch,w,ch.baseX,12,300,true,{orbType:'秘卷',power:2,h:6,hitCallback:'清除霸体'});
+      w.playSfx('assets/audio/scroll_dispel.mp3');
+    }
+    if(name==='子技能一1段'){
+      const tag='九鸣子技能抓取';
+      if(code===2)w.spawnGrabBox({owner:ch,label:name,x:ch.baseX+dir*4,y:ch.baseY,w:10,h:2,
+        airRange:[0,10],duration:.15,dmg:150,power:2,orbType:'二技能',canGrabGround:true,
+        grabTag:tag,grabEff:'跟随抓取',grabHeight:1,grabAnim:'抓取受击1',grabTime:1.1,
+        grabOffsetX:dir*3,kbEff:'停止',kbPower:2,kbDir:1});
+      if(code===5)foxBlast(ch,w,ch.baseX+dir*3,8,400,true,{h:2.8,power:2,orbType:'二技能',
+        breakGrabTag:tag,vsGrab:{eff:'击飞',param:10,anim:'空中受击1'}});
+    }
+    if(name==='组合技二'&&code===3)foxEffect(ch,w,a.slideBomb?'组合技2':'组合技1',ch.baseX+dir*4,1.4);
+    if(name==='一技能1段'){
+      if(code===5)foxEffect(ch,w,'手里剑飞行',ch.baseX+dir*3,.55,.65);
+      if(code===6)foxEffect(ch,w,'手里剑爆炸',ch.baseX+dir*4,2.7,.7);
+    }
+    if(name==='奥义'&&code===3){
+      a.impact=clamp(ch.baseX+dir*5,WORLD.MAP_X_MIN,WORLD.MAP_X_MAX);
+      foxBlast(ch,w,a.impact,13,250,false,{h:4});
+    }
   }
   // Partner clips run on simulation time. A new cue replaces any pending beats.
   function cuePartner(ch,name,recall=false) {
@@ -14715,7 +14805,7 @@ const expansionKits = (() => {
     if(hit && !a.confirmed){
       a.confirmed=true;
       if(id==='kurama' && ['二技能1段','二技能空中'].includes(name)){
-        s.follow=1.6;s.foxSlot=foe.slot;s.foxEpoch=foe.lifeEpoch;s.foxSubs=foe.stats.subsUsed;
+        s.follow=.8;s.foxSlot=foe.slot;s.foxEpoch=foe.lifeEpoch;s.foxSubs=foe.stats.subsUsed;
       }
       if(id==='pain' && name==='普攻4段' && foe.hitState!=='抓取'){
         const tag='超哥普攻1';
@@ -14787,15 +14877,25 @@ const expansionKits = (() => {
       a.charged=true;
       a.move={...a.move,times:[.34,.54],damage:620,dash:12};
     }
-    if(id==='kurama' && name==='奥义' && hold && t>.2 && !a.long){
-      a.long=true;
-      ch.playAnim('奥义长按',0);
-      ch.attackState='奥义长按';
-      a.move=skill('奥义长按',0,[.4,1.2,2,3.3],1950,13);
+    if(id==='kurama' && name==='奥义' && hold && ch.cancel.combo){
+      ch.enterAttackStage('奥义长按','奥义长按',0,false,w);
+      a.move=clip('奥义长按');
+      a.shots=[];
       return true;
     }
-    if(id==='kurama' && name==='奥义长按' && a.index<3 && ch.inputDir.x)ch.facing=ch.inputDir.x;
+    if(id==='kurama' && name==='奥义长按')foxBarrage(ch,w,a,t);
+    if(id==='kurama' && name==='奥义' && a.impact!=null && a.index<15 && t+1e-5>=2.77+a.index*.15){
+      const last=++a.index===15;
+      foxBlast(ch,w,a.impact,16,last?300:100,last,{h:7});
+    }
     if(id==='kurama' && name==='一技能1段'){
+      // The recorded variant also permits this shortcut in normal duels.
+      if(t<.267 && slide){
+        ch.land();
+        next(skill('组合技二',0,[.5,1.05,1.2],kits.kurama[0].damage,9));
+        s.action.slideBomb=true;
+        return true;
+      }
       if(!a.jumped && hold && t>.2){
         ch.jump(3,14,10);a.jumped=true;
       }
@@ -14816,7 +14916,7 @@ const expansionKits = (() => {
       }
       if(t>=1.5769231){ch.endShield();ch.endAttack();return true}
     }
-    if((name==='组合技一'||name==='组合技二')&&
+    if((name==='组合技一'||name==='组合技二'&&!a.slideBomb)&&
        (!valid(foe)||foe.lifeEpoch!==s.foxEpoch||foe.stats.subsUsed!==s.foxSubs||foe.slot!==s.foxSlot)){
       ch.endAttack();return true;
     }
@@ -14866,14 +14966,6 @@ const expansionKits = (() => {
     const launch=last&&move.slam?{eff:'击落',param:move.slam,anim:'空中受击1'}:{eff:'击飞',param:lift?10:5,anim:'空中受击1'};
     const heavy=lift || (last && move.damage>600);
     let x=ch.baseX+offset*dir,width=move.reach*(move.repel?2:1);
-    if(move.anim==='奥义长按'&&ch.charId==='kurama'){
-      const span=WORLD.MAP_X_MAX-WORLD.MAP_X_MIN;
-      const zone=ch.command?.held.down?0:Math.sign(ch.inputDir.x);
-      if(last||zone||ch.command?.held.down){
-        width=last?span:span/3;
-        x=WORLD.MAP_X_MIN+span/2+(last?0:zone*width);
-      }
-    }
     return w.spawnAttackBox({
       breakGrabTag:act.breakTag||move.breakTag||'',vsGrab:lift?launch:{eff:'僵直',param:.65,anim:'地面受击1'},
       owner:ch,label:ch.currentAnim,x,y:ch.baseY,
@@ -14972,6 +15064,7 @@ const expansionKits = (() => {
       }
       if(ch.charId==='minato')minatoEvent(ch,name,code,w);
       if(ch.charId!=='kurama' || ch.hitState!=='无' || ch.attackState!==name)return;
+      foxEvent(ch,w,name,code);
       if(name==='普攻1段' && code===1)w.spawnDust('dash',ch.baseX+ch.facing,ch.baseY,ch.facing);
       if(name==='普攻2段'){
         if(code===2){
@@ -15061,8 +15154,10 @@ const expansionKits = (() => {
         ch.startShield(.5);
       }else{
         begin(ch,w,clip('仙人模式'),'秘卷');
-        for(const k of ['s1','s2','sub'])ch.cd[k]=Math.max(0,ch.cd[k]-5);
-        castScrollEffect(ch,'散',w);
+        for(const k of ['s1','s2'])ch.cd[k]=Math.max(0,ch.cd[k]-6);
+        ch.cd.sub=Math.max(0,ch.cd.sub-3);
+        ch.setCooldown('秘卷',25);
+        ch.armorLevel=3;
       }
       return true;
     },
@@ -15107,7 +15202,9 @@ const expansionKits = (() => {
       const recovery=ch.charId==='jiraiya' && ctx.isFresh && act?.move.anim===ch.attackState &&
         ['一技能','二技能'].includes(act.type) && (ch.cancel.s2 ||
           (ch.attackState==='一技能超大玉' && ch.animTime>=1.65));
-      if (ch.attackState!=='无' && !recovery && (!prev || prev>=count || !ch.cancel.attack)) return false;
+      const exitAttack=ch.charId==='madara' && ch.cancel.attack &&
+        (ch.attackState==='须佐结束'||ch.kitState.susano&&ch.attackState==='一技能1段（须佐）');
+      if (ch.attackState!=='无' && !recovery && !exitAttack && (!prev || prev>=count || !ch.cancel.attack)) return false;
       if (ch.charId==='lee' && prev===4 && !ch.kitState.action?.confirmed) return false;
       const gated=prev===4 && ['pain','kurama'].includes(ch.charId);
       const target=gated && w.findNearestEnemy(ch);
@@ -15238,7 +15335,7 @@ const drills={
  minato:[['飞雷神标记','U','标记'],['高跳接空中丸','U0/25 I75/26','盖帽'],['插标后二技能滑普攻','U0/25 I75 J81','二技能1段']],
  pain:[['长按吸抓','U0/275','一技能4段'],['天引三段','U U60 U163','一技能3段'],['四段抓取','J0/185','普攻4段'],['持续神罗','I0/90','二技能2段']],
  madara:[['火海木龙','U I64/50','二技能2段'],['木龙下砸','I O35','组合技'],['火遁接风卷','U U65','一技能2段']],
- kurama:[['四段抓取','J0/190','普攻4段'],['尾兽玉','I U23','组合技二'],['子技追击','I Q23','子技能一']],
+ kurama:[['四段抓取','J0/190','普攻4段'],['尾兽玉','I U23','组合技二'],['狐头','I Q23','子技能一'],['爪击','I I23','子技能二'],['滑普攻','U J8','组合技二']],
  lee:[['百裂拳接膝击','U U33 U72','一技能3段'],['三连踢','Q Q18 Q42','三技能3段'],['表莲华','U I4 Q8','奥义']],
  jiraiya:[['五段转常态','J0/165','常态'],['蓄丸回仙','J0/165 U225/60','超大玉'],['伙伴吐舌','J0/170 I225','蛤蟆吐舌']]
 };
