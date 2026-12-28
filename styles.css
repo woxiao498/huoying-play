@@ -1622,3 +1622,32 @@ body.arenaLeft #faceToggle{left:auto;right:max(26px,8.833cqh);transform:translat
 #faceMenu button img{width:clamp(23px,7cqh,44px);max-height:8cqh;object-fit:contain}
 #faceMenu output{grid-column:1/-1;text-align:center;color:#ffdc94;font-size:clamp(11px,3cqh,17px)}
 .faceBubble.sticker{width:clamp(45px,18cqh,140px);height:auto;pointer-events:none;filter:drop-shadow(0 3px 4px #0007)}
+
+/* During a queued start, use the actual lineup and download progress. */
+#matchPreview {
+  position:absolute;inset:0;z-index:55;container-type:size;isolation:isolate;
+  background:#10131d url("assets/ui/title_bg.webp") center/cover;color:#fff5e3;
+}
+#matchPreview:not([hidden]){display:grid;grid-template-rows:22% 52% 26%;place-items:center}
+#matchPreview::before{
+  content:"";position:absolute;inset:0;z-index:-1;
+  background:linear-gradient(180deg,#0d0f19dc,transparent 55%,#090c15ef),
+    linear-gradient(107deg,#672024df 15%,#33151cb8 49.8%,#dab47290 50%,#142036ca 50.2%,#153258ed);
+}
+#previewBack{position:absolute;left:3%;top:5%;padding:1.4cqh 2cqw;font:bold clamp(12px,3cqh,22px) system-ui;color:inherit;background:#100f1985;border:1px solid #f1d5a577;border-radius:5px}
+#previewMap{margin:0;color:#edd29c;font:bold 4.3cqh system-ui;letter-spacing:.08em}
+.duel-lineup{width:100%;display:grid;align-items:center;grid-template-columns:42% 16% 42%}
+.duel-lineup>div{display:flex;gap:1.1cqw;align-items:center;justify-content:center}
+.duel-lineup>strong{text-align:center;font:italic 1000 16cqh Georgia,serif;color:#ffdb91;text-shadow:0 .7cqh #6d3517,0 0 3cqh #080611}
+.duel-lineup figure{width:11cqw;margin:0;text-align:center}
+.duel-lineup figure:only-child{width:18cqw}
+.duel-lineup img{box-sizing:border-box;width:100%;aspect-ratio:1;object-fit:contain;background:#211721b0;border:.5cqh solid #efab7a;border-radius:8%;box-shadow:0 1cqh 3cqh #06050c80;image-rendering:pixelated}
+#previewP2 img{border-color:#9bc8f0}
+.duel-lineup figcaption{font:bold 3.6cqh system-ui;margin-top:1cqh;white-space:nowrap;text-shadow:0 .4cqh .8cqh #080611}
+.duel-lineup figure:only-child figcaption{font-size:5cqh}
+#matchPreview footer{width:75%;font:600 clamp(11px,3.2cqh,22px) system-ui}
+#matchPreview footer>div{display:flex;justify-content:space-between;gap:3cqw;align-items:center}
+#previewStatus{color:#ffdb91}
+#previewProgress{display:block;appearance:none;border:none;width:100%;height:1.2cqh;margin-top:2cqh;accent-color:#ffcb7a}
+#previewProgress::-webkit-progress-bar{background:#ffffff30}
+#previewProgress::-webkit-progress-value{background:linear-gradient(90deg,#bf4226,#ffd788)}

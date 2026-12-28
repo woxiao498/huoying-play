@@ -3,7 +3,7 @@
   'use strict';
   if (window.__HTML_NARUTO_BOOTED__) return;
   const lobbyData = {"settings":{"version":"1.0","audio":{"masterVolume":0.85,"bgmVolume":0.35,"sfxVolume":0.9,"voiceVolume":0.95,"muted":false},"gameplay":{"hudMode":"pc","aiDifficulty":4,"showHitboxes":false,"showVirtualControls":false,"roundSeconds":60,"hpMultiplier":1,"seed":20261215},"keybinds":{"p1":{"up":"KeyW","down":"KeyS","left":"KeyA","right":"KeyD","attack":"KeyJ","skill1":"KeyU","skill2":"KeyI","ultimate":"KeyO","scroll":"KeyK","summon":"KeyL","sub":"Space","subAlt":"ShiftLeft","subSkill":"KeyQ","combo":"KeyH"},"p2":{"up":"ArrowUp","down":"ArrowDown","left":"ArrowLeft","right":"ArrowRight","attack":"Numpad1","skill1":"Numpad4","skill2":"Numpad5","ultimate":"Numpad6","scroll":"Numpad2","summon":"Numpad3","sub":"Numpad0","subAlt":"Slash","subSkill":"Numpad9","combo":"Numpad7"}}},"roster":{"version":"1.0","source":"HTML火影1.0","titleScene":{"bg":"assets/ui/title_bg.webp","bgm":"assets/audio/bgm_title.mp3"},"sharedUi":{"sharedAtlas":"data/atlas_shared_vfx.json","extraAtlas":"data/atlas_extra_vfx.json","unityVfxAtlases":{"vfx_common":"data/atlas_vfx_common.json","vfx_wm":"data/atlas_vfx_wm.json","vfx_tb":"data/atlas_vfx_tb.json","vfx_ts":"data/atlas_vfx_ts.json"},"unityVfxScenesJson":"data/unity_vfx_scenes.json","unityParticlesJson":"data/unity_particles.json","timelinesJson":"data/anim_timelines.json","ringAlly":"assets/ui/ring_ally.webp","ringEnemy":"assets/ui/ring_enemy.webp","bannerBattleStart":"assets/ui/banner_battle_start.webp","bannerKo":"assets/ui/banner_ko.webp","sfx":{"hitLight":"assets/audio/wm_1a_hit.mp3","hitHeavy":"assets/audio/wm_2a_hit.mp3","hitSlash":"assets/audio/ts_1a_hit.mp3","sub":"assets/audio/sfx_sub.mp3","ult":"assets/audio/sfx_ult_shatter.mp3","ko":"assets/audio/sfx_start.mp3","switch":"assets/audio/sfx_switch.mp3","scrollCommon":"assets/audio/sfx_scroll_common.mp3","battleReady":"assets/audio/sfx_battle_ready.mp3","battleStart":"assets/audio/sfx_battle_start.mp3","summonSmoke":"assets/audio/summon_smoke.mp3","summonHit":"assets/audio/summon_hit.mp3","finisher":"assets/audio/impact_finisher.ogg","cut":"assets/audio/impact_cut.ogg","spark":"assets/audio/impact_spark.ogg","water":"assets/audio/impact_water.ogg"},"fxTextures":{"fire_crater":"assets/fx_textures/fire_crater.webp","fire_flame1":"assets/fx_textures/fire_flame1.webp","fire_flame2":"assets/fx_textures/fire_flame2.webp","fire_swirl":"assets/fx_textures/fire_swirl.webp","wind_swirl1":"assets/fx_textures/wind_swirl1.webp","wind_swirl2":"assets/fx_textures/wind_swirl2.webp","smoke_puff":"assets/fx_textures/smoke_puff.webp","crater_crack":"assets/fx_textures/crater_crack.webp","rock_debris":"assets/fx_textures/rock_debris.webp","tobirama_ult_wave":"assets/fx_textures/tobirama_ult_wave.webp","tobirama_water_orb":"assets/fx_textures/tobirama_water_orb.webp","tobirama_puddle":"assets/fx_textures/tobirama_puddle.webp","wm_fire_core":"assets/fx_textures/wm_fire_core.webp","wm_fire_tongue":"assets/fx_textures/wm_fire_tongue.webp","wm_fire_ember":"assets/fx_textures/wm_fire_ember.webp","wm_fire_mask":"assets/fx_textures/wm_fire_mask.webp","wm_fire_spiral":"assets/fx_textures/wm_fire_spiral.webp","wm_fire_airflow":"assets/fx_textures/wm_fire_airflow.webp","wm_fire_ring":"assets/fx_textures/wm_fire_ring.webp","wm_wind_ring":"assets/fx_textures/wm_wind_ring.webp","wm_wind_swirl":"assets/fx_textures/wm_wind_swirl.webp","wm_wind_column":"assets/fx_textures/wm_wind_column.webp","wm_combo_edge":"assets/fx_textures/wm_combo_edge.webp","wm_smoke_puff":"assets/fx_textures/wm_smoke_puff.webp","waterspout1":"assets/fx_textures/waterspout1.png","waterspout2":"assets/fx_textures/waterspout2.png","waterspout3":"assets/fx_textures/waterspout3.png","waterspout4":"assets/fx_textures/waterspout4.png","waterspout5":"assets/fx_textures/waterspout5.png","waterspout6":"assets/fx_textures/waterspout6.png","bolt1":"assets/fx_textures/bolt1.png","bolt2":"assets/fx_textures/bolt2.png","bolt3":"assets/fx_textures/bolt3.png","bolt4":"assets/fx_textures/bolt4.png","bolt5":"assets/fx_textures/bolt5.png","bolt6":"assets/fx_textures/bolt6.png","bolt7":"assets/fx_textures/bolt7.png","bolt8":"assets/fx_textures/bolt8.png","hound_a1":"assets/fx_textures/hound_a1.png","hound_a2":"assets/fx_textures/hound_a2.png","hound_a3":"assets/fx_textures/hound_a3.png","hound_a4":"assets/fx_textures/hound_a4.png","hound_b1":"assets/fx_textures/hound_b1.png","hound_b2":"assets/fx_textures/hound_b2.png","hound_b3":"assets/fx_textures/hound_b3.png","hound_b4":"assets/fx_textures/hound_b4.png","hound_c1":"assets/fx_textures/hound_c1.png","hound_c2":"assets/fx_textures/hound_c2.png","hound_c3":"assets/fx_textures/hound_c3.png","hound_c4":"assets/fx_textures/hound_c4.png","hound_d1":"assets/fx_textures/hound_d1.png","hound_d2":"assets/fx_textures/hound_d2.png","hound_d3":"assets/fx_textures/hound_d3.png","hound_d4":"assets/fx_textures/hound_d4.png","hound_e1":"assets/fx_textures/hound_e1.png","hound_e2":"assets/fx_textures/hound_e2.png","hound_e3":"assets/fx_textures/hound_e3.png","hound_e4":"assets/fx_textures/hound_e4.png","hound_f1":"assets/fx_textures/hound_f1.png","hound_f2":"assets/fx_textures/hound_f2.png","hound_f3":"assets/fx_textures/hound_f3.png","hound_f4":"assets/fx_textures/hound_f4.png","stake":"assets/fx_textures/stake.png","chakra1":"assets/fx_textures/chakra1.png","chakra2":"assets/fx_textures/chakra2.png","chakra3":"assets/fx_textures/chakra3.png","chakra4":"assets/fx_textures/chakra4.png","chakra5":"assets/fx_textures/chakra5.png","chakra6":"assets/fx_textures/chakra6.png","chakra7":"assets/fx_textures/chakra7.png","chakra8":"assets/fx_textures/chakra8.png"},"impacts":{"打击1":{"duration":0.35000002,"frames":[{"time":0,"path":"assets/impact/hit_0.png","ppu":59.952038},{"time":0.15,"path":"assets/impact/hit_1.png","ppu":59.952038},{"time":0.2,"path":"assets/impact/hit_2.png","ppu":59.952038},{"time":0.25,"path":"assets/impact/hit_3.png","ppu":59.952038},{"time":0.3,"path":"assets/impact/hit_4.png","ppu":59.952038}]},"打击2":{"duration":0.3125,"frames":[{"time":0,"path":"assets/impact/hit_5.png","ppu":92.72727},{"time":0.0625,"path":"assets/impact/hit_6.png","ppu":98.4556},{"time":0.125,"path":"assets/impact/hit_7.png","ppu":100},{"time":0.1875,"path":"assets/impact/hit_8.png","ppu":100},{"time":0.25,"path":"assets/impact/hit_9.png","ppu":100}]},"打击3":{"duration":0.2,"frames":[{"time":0,"path":"assets/impact/hit_10.png","ppu":81.50685},{"time":0.05,"path":"assets/impact/hit_11.png","ppu":81.50685},{"time":0.15,"path":"assets/impact/hit_12.png","ppu":81.50685}]},"打击4":{"duration":0.44444445,"frames":[{"time":0,"path":"assets/impact/hit_13.png","ppu":100},{"time":0.055555556,"path":"assets/impact/hit_14.png","ppu":100},{"time":0.11111111,"path":"assets/impact/hit_15.png","ppu":100},{"time":0.16666667,"path":"assets/impact/hit_16.png","ppu":100},{"time":0.22222222,"path":"assets/impact/hit_17.png","ppu":100},{"time":0.2777778,"path":"assets/impact/hit_18.png","ppu":100},{"time":0.33333334,"path":"assets/impact/hit_19.png","ppu":100},{"time":0.3888889,"path":"assets/impact/hit_13.png","ppu":100}]},"打击7":{"duration":0.24000001,"frames":[{"time":0,"path":"assets/impact/hit_20.png","ppu":100},{"time":0.04,"path":"assets/impact/hit_21.png","ppu":100},{"time":0.08,"path":"assets/impact/hit_22.png","ppu":100},{"time":0.12,"path":"assets/impact/hit_23.png","ppu":100},{"time":0.16,"path":"assets/impact/hit_24.png","ppu":100},{"time":0.2,"path":"assets/impact/hit_25.png","ppu":100}]},"斩击1":{"duration":0.26666668,"frames":[{"time":0,"path":"assets/impact/hit_26.png","ppu":60},{"time":0.06666667,"path":"assets/impact/hit_27.png","ppu":60},{"time":0.13333334,"path":"assets/impact/hit_28.png","ppu":60},{"time":0.2,"path":"assets/impact/hit_29.png","ppu":60}],"blend":"screen"},"斩击2":{"duration":0.4,"frames":[{"time":0,"path":"assets/impact/hit_30.png","ppu":65.64103},{"time":0.05,"path":"assets/impact/hit_31.png","ppu":65.64103},{"time":0.1,"path":"assets/impact/hit_32.png","ppu":65.64103},{"time":0.15,"path":"assets/impact/hit_33.png","ppu":65.64103},{"time":0.2,"path":"assets/impact/hit_34.png","ppu":65.64103},{"time":0.25,"path":"assets/impact/hit_35.png","ppu":65.64103},{"time":0.3,"path":"assets/impact/hit_36.png","ppu":65.64103},{"time":0.35,"path":"assets/impact/hit_37.png","ppu":65.64103}]},"斩击3":{"duration":0.35000002,"frames":[{"time":0,"path":"assets/impact/hit_38.png","ppu":100},{"time":0.05,"path":"assets/impact/hit_39.png","ppu":100},{"time":0.1,"path":"assets/impact/hit_40.png","ppu":100},{"time":0.15,"path":"assets/impact/hit_41.png","ppu":100},{"time":0.2,"path":"assets/impact/hit_42.png","ppu":100},{"time":0.25,"path":"assets/impact/hit_43.png","ppu":100},{"time":0.3,"path":"assets/impact/hit_44.png","ppu":100}]},"属性1":{"duration":0.6666667,"frames":[{"time":0,"path":"assets/impact/hit_45.png","ppu":36.129032},{"time":0.06666667,"path":"assets/impact/hit_46.png","ppu":36.129032},{"time":0.13333334,"path":"assets/impact/hit_47.png","ppu":36.129032},{"time":0.2,"path":"assets/impact/hit_48.png","ppu":36.129032},{"time":0.26666668,"path":"assets/impact/hit_49.png","ppu":36.129032},{"time":0.33333334,"path":"assets/impact/hit_50.png","ppu":36.129032},{"time":0.4,"path":"assets/impact/hit_51.png","ppu":36.129032},{"time":0.46666667,"path":"assets/impact/hit_52.png","ppu":36.129032},{"time":0.53333336,"path":"assets/impact/hit_53.png","ppu":36.129032},{"time":0.6,"path":"assets/impact/hit_54.png","ppu":36.129032}]},"属性2":{"duration":0.25,"frames":[{"time":0,"path":"assets/impact/hit_55.png","ppu":60},{"time":0.083333336,"path":"assets/impact/hit_56.png","ppu":60},{"time":0.16666667,"path":"assets/impact/hit_57.png","ppu":60}]},"属性3":{"duration":0.46666667,"frames":[{"time":0,"path":"assets/impact/hit_58.png","ppu":29.76744},{"time":0.06666667,"path":"assets/impact/hit_59.png","ppu":29.76744},{"time":0.13333334,"path":"assets/impact/hit_60.png","ppu":29.76744},{"time":0.2,"path":"assets/impact/hit_61.png","ppu":29.76744},{"time":0.26666668,"path":"assets/impact/hit_62.png","ppu":29.76744},{"time":0.33333334,"path":"assets/impact/hit_63.png","ppu":29.76744},{"time":0.4,"path":"assets/impact/hit_64.png","ppu":29.76744}]},"属性4":{"duration":0.5,"frames":[{"time":0,"path":"assets/impact/hit_45.png","ppu":36.129032},{"time":0.05,"path":"assets/impact/hit_46.png","ppu":36.129032},{"time":0.1,"path":"assets/impact/hit_47.png","ppu":36.129032},{"time":0.15,"path":"assets/impact/hit_48.png","ppu":36.129032},{"time":0.2,"path":"assets/impact/hit_49.png","ppu":36.129032},{"time":0.25,"path":"assets/impact/hit_50.png","ppu":36.129032},{"time":0.3,"path":"assets/impact/hit_51.png","ppu":36.129032},{"time":0.35,"path":"assets/impact/hit_52.png","ppu":36.129032},{"time":0.4,"path":"assets/impact/hit_53.png","ppu":36.129032},{"time":0.45,"path":"assets/impact/hit_54.png","ppu":36.129032}]}}},"stages":[{"id":"konoha","name":"决斗场","sub":"","bgm":"assets/audio/bgm_duel.mp3","weather":"rain","layers":{"sky":"assets/stages/konoha_sky.webp","ground":"assets/stages/konoha_ground.webp"}},{"id":"forest","name":"密林","floor":0.61,"bgm":"assets/audio/bgm_duel.mp3","layers":{"scene":"assets/stages/forest.png"}},{"id":"uchiha","name":"宇智波据点","floor":0.74,"bgm":"assets/audio/bgm_duel.mp3","layers":{"scene":"assets/stages/uchiha.png"}},{"id":"valley","name":"终结谷","rects":[[1,0,2001,431],[6,514,2001,452],[593,1050,973,64],[0,1258,2002,504]],"layers":{"scene":"assets/arena/valley.png"},"bgm":"assets/audio/bgm_duel.mp3"},{"id":"snow","name":"雪地","rects":[[7,0,2024,679],[0,768,1202,244]],"layers":{"scene":"assets/arena/snow.png"},"bgm":"assets/audio/bgm_duel.mp3"}],"characters":[{"id":"white_mask","name":"白面具","shortName":"白面具","ultName":"通灵之术 · 外道魔像","ppu":15,"atlasJson":"data/atlas_white_mask.json","portrait":"assets/ui/portraits143/white_mask.png","cutin":"assets/ui/cutin_wm_1.webp","finisherArt":"assets/ui/finisher_wm_1.webp","finishers":[{"art":"assets/ui/finisher_wm_1.webp","quote":"这世界已经没有希望，一切皆为虚妄。","voice":"assets/audio/wm_win.mp3"},{"art":"assets/ui/finisher_wm_2.webp","quote":"在月之眼的梦境中，化作永恒吧！","voice":"assets/audio/wm_win_2.mp3"},{"art":"assets/ui/finisher_wm_3.webp","quote":"你所守护的羁绊，不过是自欺欺人！","voice":"assets/audio/wm_win_3.mp3"},{"art":"assets/ui/finisher_wm_4.webp","quote":"宇智波斑的力量，好好见证吧！","voice":"assets/audio/wm_win_4.mp3"}],"defaultScrollKey":"反","defaultSummonKey":"熊猫","summary":"技能互强化 · 虚化/神威抓取 · 宇智波反弹","icons":{"skill1":"assets/ui/icon_wm_s1.webp","skill2":"assets/ui/icon_wm_s2.webp","phase":"assets/ui/icon_wm_phase.webp","ult":"assets/ui/icon_wm_ult.webp","reflect":"assets/ui/icon_wm_reflect.webp"},"audio":{"a1":"assets/audio/wm_1a.mp3","a1_2":"assets/audio/wm_1a_2.mp3","a2":"assets/audio/wm_2a.mp3","a2_2":"assets/audio/wm_2a_2.mp3","a3":"assets/audio/wm_3a.mp3","a3_2":"assets/audio/wm_3a_2.mp3","a4":"assets/audio/wm_4a.mp3","a4_2":"assets/audio/wm_4a_2.mp3","a5":"assets/audio/wm_5a.mp3","a5_2":"assets/audio/wm_5a_2.mp3","s1":"assets/audio/wm_s1.mp3","s1_2":"assets/audio/wm_s1_2.mp3","s1e":"assets/audio/wm_s1_enh.mp3","s1e_2":"assets/audio/wm_s1_enh_2.mp3","fire1":"assets/audio/wm_fire_sfx1.mp3","fire2":"assets/audio/wm_fire_sfx2.mp3","s2":"assets/audio/wm_s2.mp3","s2_2":"assets/audio/wm_s2_2.mp3","s2e":"assets/audio/wm_s2_enh.mp3","s2e_2":"assets/audio/wm_s2_enh_2.mp3","phase":"assets/audio/wm_s2_phase.mp3","phase_2":"assets/audio/wm_s2_phase_2.mp3","phase_3":"assets/audio/wm_s2_phase_3.mp3","phase_4":"assets/audio/wm_s2_phase_4.mp3","kamui":"assets/audio/wm_kamui_release.mp3","combo":"assets/audio/wm_combo.mp3","reflectUp1":"assets/audio/wm_reflect_up_1.mp3","reflectUp2":"assets/audio/wm_reflect_up_2.mp3","reflectBlock":"assets/audio/wm_reflect_block.mp3","reflect":"assets/audio/wm_reflect.mp3","ult":"assets/audio/wm_ult.mp3","win1":"assets/audio/wm_win.mp3","win2":"assets/audio/wm_win_2.mp3","win3":"assets/audio/wm_win_3.mp3","win4":"assets/audio/wm_win_4.mp3"}},{"id":"edo_tobirama","name":"死二","shortName":"死二","ultName":"秽土转生 · 互乘起爆符","ppu":16,"atlasJson":"data/atlas_edo_tobirama.json","portrait":"assets/ui/portraits143/edo_tobirama.png","cutin":"assets/ui/cutin_tb_1.webp","finisherArt":"assets/ui/finisher_tb_1.webp","finishers":[{"art":"assets/ui/finisher_tb_1.webp","quote":"让你见识一下，我内心的火之意志！","voice":"assets/audio/tb_finisher_1.mp3"},{"art":"assets/ui/finisher_tb_2.webp","quote":"集中一点，连续爆破！","voice":"assets/audio/tb_finisher_2.mp3"},{"art":"assets/ui/finisher_tb_3.webp","quote":"如果对村子有威胁的话，我会用这双手来铲除！","voice":"assets/audio/tb_finisher_3.mp3"},{"art":"assets/ui/finisher_tb_4.webp","quote":"这便是二代目的实力！","voice":"assets/audio/tb_finisher_4.mp3"},{"art":"assets/ui/finisher_tb_5.webp","quote":"愚昧之人！","voice":"assets/audio/tb_finisher_5.mp3"}],"easterFinishers":[{"vs":"taka_sasuke","art":"assets/ui/finisher_tb_vs_sasuke.webp","quote":"天生邪恶的宇智波小鬼，老夫这就亲手解决你！","voice":"assets/audio/tb_finisher_sasuke.mp3"}],"defaultScrollKey":"散","defaultSummonKey":"贝壳","summary":"飞雷神标记瞬移 · 抓取引爆 · 全屏起爆符","icons":{"skill1":"assets/ui/icon_tb_s1.webp","skill2":"assets/ui/icon_tb_s2.webp","skill2Swap":"assets/ui/icon_tb_s1b.webp","ult":"assets/ui/icon_tb_ult.webp"},"audio":{"a1":"assets/audio/tb_1a.mp3","a1_2":"assets/audio/tb_1a_2.mp3","a1_3":"assets/audio/tb_1a_3.mp3","a1_4":"assets/audio/tb_1a_4.mp3","a2":"assets/audio/tb_2a.mp3","a2_2":"assets/audio/tb_2a_2.mp3","a2_3":"assets/audio/tb_2a_3.mp3","a2_4":"assets/audio/tb_2a_4.mp3","a3":"assets/audio/tb_3a.mp3","a3_2":"assets/audio/tb_3a_2.mp3","a3_3":"assets/audio/tb_3a_3.mp3","a3_4":"assets/audio/tb_3a_4.mp3","a4":"assets/audio/tb_4a.mp3","a4_2":"assets/audio/tb_4a_2.mp3","a4_3":"assets/audio/tb_4a_3.mp3","a5":"assets/audio/tb_5a.mp3","a5_2":"assets/audio/tb_5a_2.mp3","s1_1":"assets/audio/tb_s1_1.mp3","s1_2":"assets/audio/tb_s1_2.mp3","s1_2_2":"assets/audio/tb_s1_2_2.mp3","s1_3":"assets/audio/tb_s1_3.mp3","s1_3_2":"assets/audio/tb_s1_3_2.mp3","s1_3_hold":"assets/audio/tb_s1_3_hold.mp3","s2":"assets/audio/tb_s2.mp3","s2_2":"assets/audio/tb_s2_2.mp3","s2_3":"assets/audio/tb_s2_3.mp3","s2_4":"assets/audio/tb_s2_4.mp3","s2hit":"assets/audio/tb_s2_hit.mp3","s2swap":"assets/audio/tb_s2_swap.mp3","raijin":"assets/audio/tb_raijin.mp3","ult":"assets/audio/tb_ult.mp3","fin1":"assets/audio/tb_finisher_1.mp3","fin2":"assets/audio/tb_finisher_2.mp3","fin3":"assets/audio/tb_finisher_3.mp3","fin4":"assets/audio/tb_finisher_4.mp3","fin5":"assets/audio/tb_finisher_5.mp3","finSasuke":"assets/audio/tb_finisher_sasuke.mp3"}},{"id":"taka_sasuke","name":"鹰佐","shortName":"鹰佐","ultName":"万花筒写轮眼 · 天照","ppu":10.5,"atlasJson":"data/atlas_taka_sasuke.json","portrait":"assets/ui/portraits143/taka_sasuke.png","cutin":"assets/ui/cutin_ts_1.webp","finisherArt":"assets/ui/finisher_ts_1.webp","finishers":[{"art":"assets/ui/finisher_ts_1.webp","quote":"在天照的黑色火焰中，燃尽一切吧！","voice":"assets/audio/ts_ult_3_1.mp3"},{"art":"assets/ui/finisher_ts_2.webp","quote":"鹰小队的羽翼，已经彻底展开！","voice":"assets/audio/ts_ult_3_2.mp3"},{"art":"assets/ui/finisher_ts_3.webp","quote":"这就是万花筒写轮眼的力量！","voice":"assets/audio/ts_ult_2_1.mp3"},{"art":"assets/ui/finisher_ts_4.webp","quote":"阻挡我复仇之路的人，统统抹杀！","voice":"assets/audio/ts_ult_2_2.mp3"},{"art":"assets/ui/finisher_ts_5.webp","quote":"一切都结束了……","voice":"assets/audio/ts_win.mp3"}],"defaultScrollKey":"霸体","defaultSummonKey":"大象","summary":"二技能三段扫地 · 组合技抓取 · 滑普攻吐火","icons":{"skill1":"assets/ui/icon_ts_s1.webp","skill2":"assets/ui/icon_ts_s2_1.webp","skill2_2":"assets/ui/icon_ts_s2_2.webp","skill2_3":"assets/ui/icon_ts_s2_3.webp","ult":"assets/ui/icon_ts_ult.webp"},"audio":{"a1":"assets/audio/ts_1a.mp3","a1_2":"assets/audio/ts_1a_2.mp3","a2":"assets/audio/ts_2a.mp3","a2_2":"assets/audio/ts_2a_2.mp3","a3":"assets/audio/ts_3a.mp3","a3_2":"assets/audio/ts_3a_2.mp3","a3_3":"assets/audio/ts_3a_3.mp3","a4":"assets/audio/ts_4a.mp3","a4_2":"assets/audio/ts_4a_2.mp3","a4_3":"assets/audio/ts_4a_3.mp3","a5":"assets/audio/ts_5a.mp3","sheathe":"assets/audio/ts_sheathe.mp3","slide1":"assets/audio/ts_slide_fire_1.mp3","slide2":"assets/audio/ts_slide_fire_2.mp3","s1":"assets/audio/ts_s1.mp3","spear":"assets/audio/ts_chidori_spear.mp3","s2_1":"assets/audio/ts_s2_1.mp3","s2_2":"assets/audio/ts_s2_2.mp3","s2_2_2":"assets/audio/ts_s2_2_2.mp3","s2_3":"assets/audio/ts_s2_3.mp3","s2_3_2":"assets/audio/ts_s2_3_2.mp3","s2hit":"assets/audio/ts_s2_hit.mp3","s2hit_2":"assets/audio/ts_s2_hit_2.mp3","combo":"assets/audio/ts_combo.mp3","combo_2":"assets/audio/ts_combo_2.mp3","ult1_1":"assets/audio/ts_ult_1_1.mp3","ult1_2":"assets/audio/ts_ult_1_2.mp3","ult2_1":"assets/audio/ts_ult_2_1.mp3","ult2_2":"assets/audio/ts_ult_2_2.mp3","ult3_1":"assets/audio/ts_ult_3_1.mp3","ult3_2":"assets/audio/ts_ult_3_2.mp3","ult":"assets/audio/ts_ult.mp3","win":"assets/audio/ts_win.mp3"}},{"id":"jf_naruto","name":"疾风鸣人","shortName":"疾风鸣人","ultName":"风遁·螺旋手里剑","portrait":"assets/jf/portrait.png","atlasJson":"data/atlas_jf_naruto.json","ppu":16,"cutin":"assets/jf/art.png","finisherArt":"assets/jf/art.png","finishers":[{"art":"assets/jf/art.png","voice":"assets/jf/end.ogg"}],"defaultScrollKey":"水龙卷","defaultSummonKey":"蛞蝓","icons":{"skill1":"assets/jf/s1.png","skill2":"assets/jf/s2.png","ult":"assets/jf/ult.png","sub":"assets/jf/sub.png"},"summary":"影分身追击，一技能接普攻换位，长按二技能蓄力螺旋丸。","audio":{"a1":"assets/jf/a1.ogg","a2":"assets/jf/a2.ogg","a3":"assets/jf/a3.ogg","a5":"assets/jf/a5.ogg","s1":"assets/jf/s1.ogg","s2":"assets/jf/s2.ogg","intro":"assets/jf/intro.ogg","ult":"assets/jf/ult.ogg","end":"assets/jf/end.ogg"}},{"id":"minato","name":"死水","shortName":"死水","ultName":"飞雷神·时空疾风闪","summary":"飞雷神绕背，二技能突进后以螺旋丸击飞。","portrait":"assets/minato/portrait.png","atlasJson":"data/atlas_minato.json","ppu":16,"cutin":"assets/minato/art.png","finisherArt":"assets/minato/art.png","finishers":[{"art":"assets/minato/art.png","voice":"assets/minato/end.ogg"}],"defaultScrollKey":"水龙卷","defaultSummonKey":"蛞蝓","icons":{"skill1":"assets/minato/s1.png","skill2":"assets/minato/s2.png","ult":"assets/minato/ult.png"},"audio":{"a1":"assets/minato/a1.ogg","a2":"assets/minato/a2.ogg","s1":"assets/minato/s1.ogg","s2":"assets/minato/s2.ogg","intro":"assets/minato/intro.ogg","ult":"assets/minato/ult.ogg","end":"assets/minato/end.ogg"}},{"id":"pain","ninjaId":"90321","name":"天道超","shortName":"天道超","ultName":"轮回六道","ppu":49.48,"atlasJson":"data/atlas_pain_tendo_super.json","movesJson":"data/moves_pain_tendo_super.json","portrait":"assets/ui/portrait_pain_tendo_super.webp","cutin":"assets/ui/cutin_pt.webp","standing":"assets/ui/standing_pt.webp","finisherArt":"assets/ui/finisher_pt_1.webp","finishers":[{"art":"assets/ui/finisher_pt_1.webp","quote":"你该不会是妄想能够战胜我吧……？可笑……","voice":"assets/audio/pt_kill1.mp3"},{"art":"assets/ui/finisher_pt_2.webp","quote":"挑战神本身就是……无谋……","voice":"assets/audio/pt_kill2.mp3"},{"art":"assets/ui/finisher_pt_8.webp","quote":"这样……就稍微安分一点了吧？九尾……","voice":"assets/audio/pt_kill8.mp3"},{"art":"assets/ui/finisher_pt_9.webp","quote":"事到如今没有留恋。再见了，自来也老师。","voice":"assets/audio/pt_kill9.mp3"}],"defaultScrollKey":"霸体","defaultSummonKey":"熊猫","summary":"普攻2A仅在1A命中后吸附，4A可上下变向，5A抓住后接普攻或二技能。一技能万象天引为技能体(防普攻打断)，拥有5秒黄条可分三次释放或长按穿刺。二技能神罗天征1充能点释小神罗(5秒CD，后台续转至2点)，2充能点划普攻释大神罗(10秒回满，5秒后可释小神罗)。奥义亮起追击图标且满2充能点时，再按奥义消耗2点释放超·神罗天征。","icons":{"skill1":"assets/ui/icon_pt_9032103.webp","skill2":"assets/ui/icon_pt_9032102.webp","ult":"assets/ui/icon_pt_9032104.webp"},"audio":{"introBgm":["assets/audio/pt_intro_bgm1.mp3","assets/audio/pt_intro_bgm2.mp3"],"intro":["assets/audio/pt_intro1.mp3","assets/audio/pt_intro2.mp3"],"rain":"assets/audio/pt_rain.mp3","thunder":"assets/audio/pt_thunder.mp3","win":["assets/audio/pt_pain2.mp3","assets/audio/pt_pain3.mp3","assets/audio/pt_pain.mp3"],"lose":"assets/audio/pt_lose.mp3","hurtS":["assets/audio/pt_hurtS.mp3","assets/audio/pt_hurt4.mp3"],"hurtM":["assets/audio/pt_hurtM.mp3","assets/audio/pt_hurt4.mp3"],"hurtL":"assets/audio/pt_hurtL.mp3","a1":["assets/audio/pt_a1.mp3","assets/audio/pt_a1_2.mp3","assets/audio/pt_a1_3.mp3"],"a2":["assets/audio/pt_a2.mp3","assets/audio/pt_a2_2.mp3","assets/audio/pt_a3.mp3"],"a3":["assets/audio/pt_a3.mp3","assets/audio/pt_a2_2.mp3","assets/audio/pt_a2.mp3"],"catch":["assets/audio/pt_catch.mp3","assets/audio/pt_catch2.mp3"],"rod":["assets/audio/pt_rod.mp3","assets/audio/pt_roar1.mp3"],"roar":["assets/audio/pt_roar2.mp3","assets/audio/pt_roar1.mp3"],"launch":"assets/audio/pt_launch.mp3","repel":["assets/audio/pt_repel.mp3","assets/audio/pt_repel_2.mp3","assets/audio/pt_repel_3.mp3","assets/audio/pt_repel_4.mp3","assets/audio/pt_repel_5.mp3"],"great":["assets/audio/pt_great.mp3","assets/audio/pt_great2.mp3","assets/audio/pt_great3.mp3"],"pull":["assets/audio/pt_pull.mp3","assets/audio/pt_pull2.mp3","assets/audio/pt_pull3.mp3"],"lift":["assets/audio/pt_lift.mp3","assets/audio/pt_lift2.mp3","assets/audio/pt_lift3.mp3"],"scoff":["assets/audio/pt_scoff1.mp3","assets/audio/pt_scoff2.mp3"],"spear":"assets/audio/pt_spear.mp3","six":"assets/audio/pt_six.mp3","god":"assets/audio/pt_god.mp3","super":"assets/audio/pt_super.mp3","shout":"assets/audio/pt_shout.mp3","pain":["assets/audio/pt_pain.mp3","assets/audio/pt_pain2.mp3","assets/audio/pt_pain3.mp3","assets/audio/pt_pain4.mp3"],"hit":"assets/audio/pt_hit.mp3","smash":"assets/audio/pt_smash.mp3","slam":"assets/audio/pt_slam.mp3","push":["assets/audio/pt_sltz_biu1.mp3","assets/audio/pt_sltz_biu2.mp3"],"wave":"assets/audio/pt_wave.mp3","impact":"assets/audio/pt_impact.mp3","attract":"assets/audio/pt_attract.mp3","blast":"assets/audio/pt_blast.mp3","rumble":"assets/audio/pt_rumble.mp3","kill1":"assets/audio/pt_kill1.mp3","kill2":"assets/audio/pt_kill2.mp3","kill8":"assets/audio/pt_kill8.mp3","kill9":"assets/audio/pt_kill9.mp3","derivBiu":["assets/audio/pt_sltz_biu1.mp3","assets/audio/pt_sltz_biu2.mp3"],"s2Bell":"assets/audio/pt_s2_bell.mp3","swish1":"assets/audio/pt_swish1.mp3","swish2":["assets/audio/pt_rod_swish1.mp3","assets/audio/pt_rod_swish2.mp3"],"swish3":["assets/audio/pt_rod_swish1.mp3","assets/audio/pt_rod_swish2.mp3"],"finalSlash":"assets/audio/pt_final_slash.mp3","kick1a":["assets/audio/pt_swish1.mp3","assets/audio/pt_swish2.mp3","assets/audio/pt_swish3.mp3"],"s2BellMini":"assets/audio/pt_s2_bell_mini.mp3"},"toyAtlases":{"vfx_pt":"data/atlas_vfx_pt.json"}},{"id":"madara","name":"解斑","shortName":"解斑","ultName":"须佐能乎","summary":"火遁远攻，木龙追打。奥义后限时强化普攻。","portrait":"assets/madara/portrait.png","atlasJson":"data/atlas_madara.json","ppu":16,"cutin":"assets/madara/art.png","finisherArt":"assets/madara/art.png","finishers":[{"art":"assets/madara/art.png","voice":"assets/madara/end.ogg"}],"defaultScrollKey":"水龙卷","defaultSummonKey":"蛞蝓","icons":{"skill1":"assets/madara/s1.png","skill2":"assets/madara/s2.png","ult":"assets/madara/ult.png"},"audio":{"a1":"assets/madara/a1.ogg","a2":"assets/madara/a2.ogg","a3":"assets/madara/a3.ogg","s1":"assets/madara/s1.ogg","s2":"assets/madara/s2.ogg","intro":"assets/madara/intro.ogg","ult":"assets/madara/ult.ogg","end":"assets/madara/end.ogg"}},{"id":"kurama","name":"九鸣","shortName":"九鸣","ultName":"尾兽玉","summary":"连续爪击，二技能突进命中可追击。","portrait":"assets/kurama/portrait.png","atlasJson":"data/atlas_kurama.json","ppu":16,"cutin":"assets/kurama/art.png","finisherArt":"assets/kurama/art.png","finishers":[{"art":"assets/kurama/art.png","voice":"assets/kurama/end.ogg"}],"defaultScrollKey":"水龙卷","defaultSummonKey":"蛞蝓","icons":{"skill1":"assets/kurama/s1.png","skill2":"assets/kurama/s2.png","ult":"assets/kurama/ult.png"},"audio":{"a1":"assets/kurama/a1.ogg","a2":"assets/kurama/a2.ogg","a3":"assets/kurama/a3.ogg","s1":"assets/kurama/s1.ogg","s2":"assets/kurama/s2.ogg","intro":"assets/kurama/intro.ogg","ult":"assets/kurama/ult.ogg","end":"assets/kurama/end.ogg"}},{"id":"lee","name":"忍战李","shortName":"忍战李","ultName":"八门遁甲","summary":"高速体术连打，一技能命中可接第二段。","portrait":"assets/lee/portrait.png","atlasJson":"data/atlas_lee.json","ppu":16,"cutin":"assets/lee/art.png","finisherArt":"assets/lee/art.png","finishers":[{"art":"assets/lee/art.png","voice":"assets/lee/end.ogg"}],"defaultScrollKey":"水龙卷","defaultSummonKey":"蛞蝓","icons":{"skill1":"assets/lee/s1.png","skill2":"assets/lee/s2.png","ult":"assets/lee/ult.png"},"audio":{"a1":"assets/lee/a1.ogg","a2":"assets/lee/a2.ogg","a3":"assets/lee/a3.ogg","s1":"assets/lee/s1.ogg","s2":"assets/lee/s2.ogg","intro":"assets/lee/intro.ogg","ult":"assets/lee/ult.ogg","end":"assets/lee/end.ogg"}},{"id":"jiraiya","name":"自来也","shortName":"自来也","ultName":"仙法·五右卫门","summary":"远程火遁压制，二技能命中后可追击。","portrait":"assets/ui/portraits143/jiraiya.png","atlasJson":"data/atlas_jiraiya.json","ppu":16,"cutin":"assets/jiraiya/art.png","finisherArt":"assets/jiraiya/art.png","finishers":[{"art":"assets/jiraiya/art.png","voice":"assets/jiraiya/end.ogg"}],"defaultScrollKey":"水龙卷","defaultSummonKey":"蛞蝓","icons":{"skill1":"assets/jiraiya/s1.png","skill2":"assets/jiraiya/s2.png","ult":"assets/jiraiya/ult.png"},"audio":{"a1":"assets/jiraiya/a1.ogg","a2":"assets/jiraiya/a2.ogg","a3":"assets/jiraiya/a3.ogg","s1":"assets/jiraiya/s1.ogg","s2":"assets/jiraiya/s2.ogg","intro":"assets/jiraiya/intro.ogg","ult":"assets/jiraiya/ult.ogg","end":"assets/jiraiya/end.ogg"}},{"id":"shisui","name":"止水","shortName":"止水","ultName":"别天神 · 光芒","ppu":44.5,"atlasJson":"data/atlas_shisui.json","movesJson":"data/moves_shisui.json","portrait":"assets/ui/portrait_shisui.webp","cutin":"assets/ui/cutin_shisui.webp","finisherArt":"assets/ui/finisher_shisui_1.webp","finishers":[{"art":"assets/ui/finisher_shisui_1.webp","quote":"背负着特殊的使命，才让我如此强大。","voice":"assets/audio/ss_ult_kill.mp3"},{"art":"assets/ui/finisher_shisui_2.webp","quote":"无论幻术还是现实，你都已经输了！","voice":"assets/audio/ss_win.mp3"},{"art":"assets/ui/finisher_shisui_3.webp","quote":"对自己的力量评估失误，这就是你失败的原因。","voice":"assets/audio/ss_ult_kill.mp3"},{"art":"assets/ui/finisher_shisui_4.webp","quote":"团藏……你的做法只会孕育新的仇恨。","voice":"assets/audio/ss_win.mp3"}],"defaultScrollKey":"霸体","defaultSummonKey":"大象","summary":"新版重做1-8A空地连斩(地面1-3A/上拉4A升空/5A下拉直进7A三段无敌分身/8A激光下劈砸地) · 一技能三段日晕之舞(9s黄条/摇杆变距) · 二技能凤仙火爪红(10s/三向换位+火苦无) · 别天神·光芒","icons":{"skill1":"assets/ui/icon_shisui_s1.webp","skill2":"assets/ui/icon_shisui_s2.webp","ult":"assets/ui/icon_shisui_ult.webp"},"audio":{"a1":["assets/audio/ss_a1.mp3","assets/audio/ss_a1_2.mp3"],"a2":["assets/audio/ss_a2.mp3","assets/audio/ss_a2_2.mp3"],"a3":"assets/audio/ss_a3.mp3","a4":"assets/audio/ss_a4.mp3","a5":"assets/audio/ss_a5.mp3","a6":"assets/audio/ss_a6.mp3","jump":["assets/audio/ss_jump.mp3","assets/audio/ss_jump_2.mp3"],"shunshin":["assets/audio/ss_shunshin.mp3","assets/audio/ss_shunshin_2.mp3"],"move":"assets/audio/ss_move.mp3","s1Vo":["assets/audio/ss_s1_vo.mp3","assets/audio/ss_s1_vo2.mp3"],"s1Fire":"assets/audio/ss_s1_fire.mp3","s2Vo":["assets/audio/ss_s2_vo.mp3","assets/audio/ss_s2_vo2.mp3"],"hurtS":"assets/audio/ss_hurt_s.mp3","hurtM":"assets/audio/ss_hurt_m.mp3","hurtL":"assets/audio/ss_hurt_l.mp3","lose":"assets/audio/ss_lose.mp3","getup":"assets/audio/ss_getup.mp3","intro":"assets/audio/ss_intro.mp3","win":"assets/audio/ss_win.mp3","ultVo":"assets/audio/ss_ult_vo.mp3","ultVo2":"assets/audio/ss_ult_vo2.mp3","ultHit1":"assets/audio/ss_ult_hit1.mp3","ultHit2":"assets/audio/ss_ult_hit2.mp3","ultKill":"assets/audio/ss_ult_kill.mp3","ultSfx1":"assets/audio/ss_ult_sfx1.mp3","ultSfx2":"assets/audio/ss_ult_sfx2.mp3","ultSfx3":"assets/audio/ss_ult_sfx3.mp3","ultA":"assets/audio/ss_ult_a.mp3","ultB":"assets/audio/ss_ult_b.mp3","ultC":"assets/audio/ss_ult_c.mp3"},"toyAtlases":{"vfx_ss":"data/atlas_vfx_ss.json"}},{"id":"wanderer_obito","name":"漂泊带土","shortName":"漂泊带土","ultName":"天地灭尽 / 天斩 / 集中一刀","ppu":15,"atlasJson":"data/atlas_wanderer_obito.json","portrait":"assets/ui/portrait_wanderer_obito.webp","cutin":"assets/ui/cutin_wo_end.webp","finisherArt":"assets/ui/finisher_wo_1.webp","finishers":[{"art":"assets/ui/finisher_wo_1.webp","quote":"哼，刀下亡魂！","voice":"assets/audio/wo_ult_kill_vo.mp3"},{"art":"assets/ui/finisher_wo_1.webp","quote":"永别了……","voice":"assets/audio/wo_ult_kill_vo2.mp3"},{"art":"assets/ui/finisher_wo_1.webp","quote":"此刀，无物不斩！","voice":"assets/audio/wo_ult_sky_end_vo2.mp3"}],"defaultScrollKey":"霸体","defaultSummonKey":"熊猫","summary":"官方90448帧级对齐 · 归鞘7A/拔刀5A双姿态 · 一瞬40能量(空中上+A空间斩/纯A空攻) · 招架12s/神威16s(耗空100能量规避回满+2.7s时停) · 一闪/拔刀斩10s · 三套奥义","icons":{"attack":"assets/ui/icon_wo_atk_sheathed.webp","attackAlt":"assets/ui/icon_wo_atk_unsheathed.webp","skill1":"assets/ui/icon_wo_s1.webp","skill2":"assets/ui/icon_wo_s2_parry.webp","sub1":"assets/ui/icon_wo_s3_sheath.webp","ult":"assets/ui/icon_wo_ult_end.webp"},"audio":{"1a":"assets/audio/wo_1a.mp3","1a_vo":"assets/audio/wo_1a_vo.mp3","2a":"assets/audio/wo_2a.mp3","2a_vo":"assets/audio/wo_2a_vo.mp3","3a":"assets/audio/wo_3a.mp3","3a_vo":"assets/audio/wo_3a_vo.mp3","4a":"assets/audio/wo_4a.mp3","4a_vo":"assets/audio/wo_4a_vo.mp3","5a":"assets/audio/wo_5a.mp3","6a":"assets/audio/wo_6a.mp3","6a_loop":"assets/audio/wo_6a_loop.mp3","7a":"assets/audio/wo_7a.mp3","air1":"assets/audio/wo_air1.mp3","air2":"assets/audio/wo_air2.mp3","air3":"assets/audio/wo_air3.mp3","b1":"assets/audio/wo_b1.mp3","b2":"assets/audio/wo_b2.mp3","b3":"assets/audio/wo_b3.mp3","b4":"assets/audio/wo_b4.mp3","b5":"assets/audio/wo_b5.mp3","b5_sheath":"assets/audio/wo_b5_sheath.mp3","badao":"assets/audio/wo_badao.mp3","badao_dash":"assets/audio/wo_badao_dash.mp3","badao_slash":"assets/audio/wo_badao_slash.mp3","badao_vo":"assets/audio/wo_badao_vo.mp3","bair_slash":"assets/audio/wo_bair_slash.mp3","counter_long":"assets/audio/wo_counter_long.mp3","counter_short":"assets/audio/wo_counter_short.mp3","fire_vo1":"assets/audio/wo_fire_vo1.mp3","fire_vo2":"assets/audio/wo_fire_vo2.mp3","hit_dagger":"assets/audio/wo_hit_dagger.mp3","hit_heavy":"assets/audio/wo_hit_heavy.mp3","hit_katana":"assets/audio/wo_hit_katana.mp3","hurt_1":"assets/audio/wo_hurt_1.mp3","hurt_2":"assets/audio/wo_hurt_2.mp3","intro_vo":"assets/audio/wo_intro_vo.mp3","jump_vo":"assets/audio/wo_jump_vo.mp3","kamui":"assets/audio/wo_kamui.mp3","kamui_evade_vo":"assets/audio/wo_kamui_evade_vo.mp3","kamui_slash":"assets/audio/wo_kamui_slash.mp3","lose_vo":"assets/audio/wo_lose_vo.mp3","parry_block":"assets/audio/wo_parry_block.mp3","parry_block_vo":"assets/audio/wo_parry_block_vo.mp3","parry_stance":"assets/audio/wo_parry_stance.mp3","parry_vo":"assets/audio/wo_parry_vo.mp3","sheath_heavy":"assets/audio/wo_sheath_heavy.mp3","sheath_katana":"assets/audio/wo_sheath_katana.mp3","shunshen":"assets/audio/wo_shunshen.mp3","space_slash":"assets/audio/wo_space_slash.mp3","taunt_bullet":"assets/audio/wo_taunt_bullet.mp3","taunt_spin":"assets/audio/wo_taunt_spin.mp3","ult_end":"assets/audio/wo_ult_end.mp3","ult_end_vo":"assets/audio/wo_ult_end_vo.mp3","ult_end_vo2":"assets/audio/wo_ult_end_vo2.mp3","ult_focus":"assets/audio/wo_ult_focus.mp3","ult_focus_vo":"assets/audio/wo_ult_focus_vo.mp3","ult_kill_vo":"assets/audio/wo_ult_kill_vo.mp3","ult_sky":"assets/audio/wo_ult_sky.mp3","ult_sky_vo":"assets/audio/wo_ult_sky_vo.mp3","unsheath_katana":"assets/audio/wo_unsheath_katana.mp3","win_vo":"assets/audio/wo_win_vo.mp3","win_vo2":"assets/audio/wo_win_vo2.mp3","win_vo3":"assets/audio/wo_win_vo3.mp3","yishan_dash":"assets/audio/wo_yishan_dash.mp3","yishan_hit":"assets/audio/wo_yishan_hit.mp3","yishan_slam":"assets/audio/wo_yishan_slam.mp3","yishan_vo":"assets/audio/wo_yishan_vo.mp3","zhanji_vo1":"assets/audio/wo_zhanji_vo1.mp3","zhanji_vo2":"assets/audio/wo_zhanji_vo2.mp3","ult":"assets/audio/wo_ult_kill_vo.mp3"},"extraCutins":["assets/ui/cutin_wo_sky.webp","assets/ui/cutin_wo_focus.webp","assets/ui/cutin_wo_end.webp"],"toyAtlases":{"vfx_wo":"data/atlas_vfx_wo.json","vfx_wo_ult":"data/atlas_vfx_wo_ult.json","efk_wo":"data/atlas_efk_wo.json"}}],"scrolls":[{"key":"霸体","id":"super_armor","name":"霸体","cd":30,"icon":"assets/ui/icon_scroll_armor.webp","sfx":"assets/audio/scroll_armor.mp3","desc":"CD 30s · 4.8秒霸体"},{"key":"散","id":"dispel","name":"解术·散","cd":23,"icon":"assets/ui/icon_scroll_dispel.webp","sfx":"assets/audio/scroll_dispel.mp3","desc":"CD 23s · 清除霸体+600伤"},{"key":"八连臭火","id":"eight_flames","name":"八连火","cd":20,"icon":"assets/ui/icon_scroll_fire8.webp","sfx":"assets/audio/scroll_fire.mp3","desc":"CD 20s · 5段追踪火柱"},{"key":"反","id":"uchiha_reflect","name":"宇智波反弹","cd":25,"icon":"assets/ui/icon_wm_reflect.webp","sfx":"assets/audio/wm_reflect.mp3","desc":"白面具与斑专属 · 50%免伤3级防反"},{"key":"雷电击","id":"bolt","name":"雷电击","icon":"assets/ui/icon_bolt.png","sfx":"assets/audio/bolt.ogg","cd":22,"desc":"短时锁定附近敌人，落雷击飞，基础伤害 320"},{"key":"水龙卷","id":"waterspout","name":"水龙卷","icon":"assets/ui/icon_waterspout.png","sfx":"assets/audio/sfx_scroll_common.mp3","cd":24,"desc":"前方生成持续水柱，三次浮空，每段基础伤害 135"},{"key":"扦插","id":"stakes","name":"扦插","icon":"assets/ui/icon_stakes.png","sfx":"assets/audio/stakes.ogg","cd":26,"desc":"前方木刺两段命中，地面硬直，基础伤害 100 + 140"},{"key":"查克拉","id":"chakra","name":"查克拉","icon":"assets/ui/icon_chakra.png","sfx":"assets/audio/chakra.ogg","cd":30,"desc":"恢复 2 点奥义，满点时不消耗秘卷"},{"key":"复","id":"sage_restore","name":"仙人模式","cd":25,"icon":"assets/kurama/s1.png","desc":"九鸣专属 · 双技能减 6 秒，替身减 3 秒，命中驱散霸体"},{"id":"wind","key":"风杀阵","name":"风杀阵","cd":23,"desc":"向前移动并吸附敌人","icon":"assets/arena/wind.png","frames":["assets/arena/wind1.png","assets/arena/wind2.png","assets/arena/wind3.png"],"timeline":{"duration":0.8333333,"events":[{"t":0.083333336,"fn":"B动画事件","int":1},{"t":0.25,"fn":"B动画事件","int":2},{"t":0.41666666,"fn":"B动画事件","int":3},{"t":0.8333333,"fn":"对象池销毁","int":0}]}},{"id":"arrows","key":"豪火矢","name":"豪火矢","cd":20,"desc":"方向控制发射点 · 三枚独立火矢","icon":"assets/arena/arrows.png","frames":["assets/arena/arrows1.png","assets/arena/arrows2.png","assets/arena/arrows3.png","assets/arena/arrows4.png","assets/arena/arrows5.png","assets/arena/arrows6.png","assets/arena/arrows7.png","assets/arena/arrows8.png"],"timeline":{"duration":1.2666667,"events":[{"t":0.06666667,"fn":"B动画事件","int":0},{"t":0.53333336,"fn":"B动画事件","int":1},{"t":0.6666667,"fn":"B动画事件","int":2},{"t":1.2666667,"fn":"对象池销毁","int":0}]}}],"summons":[{"key":"熊猫","id":"panda","name":"熊猫","cd":35,"icon":"assets/ui/icon_summon_panda.webp","sfx":"assets/audio/summon_panda.mp3","desc":"CD 35s · 4s霸体+300击飞"},{"key":"贝壳","id":"clam","name":"蜃(贝壳)","cd":35,"icon":"assets/ui/icon_summon_clam.webp","sfx":"assets/audio/summon_clam.mp3","desc":"CD 35s · 移速+30%+多段击飞"},{"key":"大象","id":"baku","name":"梦貘(大象)","cd":35,"icon":"assets/ui/icon_summon_baku.webp","sfx":"assets/audio/wm_fire_sfx1.mp3","desc":"CD 35s · 移速+20%+全场吸附"},{"key":"忍犬","id":"hounds","name":"忍犬","icon":"assets/ui/icon_hounds.png","sfx":"assets/audio/hounds.ogg","cd":35,"desc":"六只忍犬依次向前冲锋，每只基础伤害 90"},{"key":"蛞蝓","id":"slug","name":"蛞蝓","cd":35,"icon":"assets/ui/icon_slug.png","sfx":"assets/audio/slug.ogg","desc":"两次治疗，分别恢复最大生命的 4% 和 6%。满血不消耗次数。"},{"id":"sages","key":"蛤蟆仙人","name":"蛤蟆仙人","cd":35,"desc":"音波攻击 · 自来也召唤时音波可驱散霸体","icon":"assets/arena/sages.png","frames":["assets/arena/sages1.png","assets/arena/sages2.png","assets/arena/sages3.png","assets/arena/sages4.png","assets/arena/sages5.png","assets/arena/sages6.png"],"timeline":{"duration":1.5,"events":[{"t":0.1,"fn":"B动画事件","int":0},{"t":0.9,"fn":"B动画事件","int":1},{"t":1.5,"fn":"对象池销毁","int":0}]}},{"id":"shark","key":"鲨鱼","name":"鲨鱼","cd":35,"desc":"撕咬 · 未命中折返 · 攻击提升15%","icon":"assets/arena/shark.png","frames":["assets/arena/shark1.png","assets/arena/shark2.png","assets/arena/shark3.png","assets/arena/shark4.png","assets/arena/shark5.png","assets/arena/shark6.png","assets/arena/shark7.png","assets/arena/shark8.png","assets/arena/shark9.png"],"timeline":{"duration":2,"events":[{"t":0.13333334,"fn":"B动画事件","int":0},{"t":0.33333334,"fn":"B动画事件","int":1},{"t":0.8,"fn":"B动画事件","int":2},{"t":1.3333334,"fn":"B动画事件","int":3},{"t":1.8666667,"fn":"B动画事件","int":4},{"t":2,"fn":"对象池销毁","int":0}]}}]},"moves10":{"white_mask":["虚化与神威","I 抓中后点 Q，至少 2 点才可进入神威空间。进空间后再试 O。入场时双技能剩余冷却各减 1 秒。","K 固定宇智波反弹，迎着对手出招按。抓空或黄条结束不能进空间。"],"edo_tobirama":["分身合击","I 起手迅速接 U，双技能都要可用。长按 U 观察分身连续追击。","看黄条复按 U 续段。分身退场或错开纵深时先重新贴近。"],"taka_sasuke":["穿身与追刀","U 起手稍停滑向 J，或 U 快接 I 打组合。","I 插刀，等收招后在黄条内再按 I 追击，二段可滑 J。刀留在原地，注意对手横移。"],"jf_naruto":["影分身","U 放分身，上下调整纵深。连点三次 U 打砸拳、上勾拳和飞踢。分身出拳前可按 J 换位。","I 短按打连击，持续按住或约三分之一秒再按住进入长按段。分身消失后无法换位。"],"minato":["飞雷神","3A 标记敌人，4A 飞雷神追击。5A 上下控插标方向，6A 横斩。短 U 投苦无，长 U 高跳插标，空中按 I 接丸。命中连段时按 J 取消，按 I 接盖帽。","敌人身上有标记时，长按 I 追踪盖帽。地面苦无保留约 10 秒，U 或 I 起手滑 J 换位续招，收招按 J 换位撤回。普通技能攒一格，满三格强化下一招。"],"pain":["万象天引与神罗天征","U 命中后在黄条内再按两次，或持续按住追击。普攻第五段抓住后接 J 或 I。","I 消耗一层，满两层时 I 滑 J 释放大神罗。奥义中看追击提示，满两层再按 O。"],"madara":["火海与须佐","U 喷火，起手滑 J 召唤分身。3 秒内再按 U 扇出风卷，趁火海还在时接才能蔓延。火海中长按 I 可点燃木龙。","点按 I 骑龙，滞空时 J 下砸，O 花两点接组合技。长按 I 放龙俯冲。满四豆受击僵直或浮空时也可按 O 开须佐，抓取、倒地和奥义受击除外。持续按住 O 约 2.2 秒出终结，短按变身退场后可接技能或普攻。"],"kurama":["追击与换边","四段普攻抓住后按左右接 J。长 U 起跳，空中按 I。U 起手滑 J 直接出九尾头尾兽玉。","I 命中 0.8 秒内选 Q 狐头、I 爪击或 U 微型尾兽玉。长 O 前三炮左、下、右选区，第四炮覆盖全场。「复」减双技能 6 秒、替身 3 秒，命中驱散霸体。"],"lee":["瞬风与莲华","U 命中看黄条再按两次 U。Q → Q → Q 连踢。I 两层，地面接 J 出三段，空中接 J 出四段。","满 4 点，U → I → Q 或 Q → I → U，起手快速分开按。八门时变里莲华。O 可直接放。","造成或承受实伤累计 3000 开八门，8 秒瞬风免耗。瞬风每 7 秒回一层。回复不积能，抓空或被替身会断连。"],"jiraiya":["仙人与常态","仙人起手。I 沿途抓人，抓中自动喷水，空中后摇接 U 超大玉。长按 J 到五段切形，技能后摇可接五段。三、四段命中挂标记。","常态 U 移动蓄丸，J 出丸。有标记长 U 放超大玉回仙。常态 I 接 J 提前出针。留意蛤蟆位置。"],"shisui":["日晕之舞与别天神","连续 J 八段，上推可提前升空。第五段下拉跳到分身斩。","U 可连按三段，方向控制距离。I 投掷火苦无，可用方向换位。满四点按 O。"],"wanderer_obito":["一瞬与双刀架势","U 消耗 40 能量突进，空中上推接 J 使出空间斩。I 招架，起手下拉切短刀。","Q 一闪或拔刀斩。留意架势、能量和奥义提示，完美规避后可接集中一刀。"]}};
-  const battleData = {"hash":"7eca90869cbacc15","size":2146367,"start":104,"end":2146365};
+  const battleData = {"opening":[["assets/atlases/shared_vfx.webp","fa7e85960b224fdf"],["assets/atlases/extra_vfx.webp","86abe0fb0e803a0f"],["assets/atlases/vfx_common.webp","b35d120096b912fe"]],"hash":"11e1533a055b306e","size":2147564,"start":104,"end":2147562};
 
   /* ===== src/engine/constants.js ===== */
 /* src/engine/constants.js */
@@ -8705,6 +8705,7 @@ class AssetManager {
   constructor(audioSettings = {}) {
     this.images = new Map();
     this.imageTasks = new Map();
+    this.transfers = new Map();
     this.retrying = new Set();
     this.textureBytes = 0;
     this.atlases = new Map(); // id -> { image, data }
@@ -8809,8 +8810,9 @@ class AssetManager {
     this.sheets = manifest.sheets;
   }
 
-  async downloadBlob(path,timeout,retry=false,progress=null) {
+  async downloadBlob(path,timeout,retry=false,progress=null,job=null) {
     const controller=new AbortController();
+    if(job)job.stop=()=>controller.abort();
     let timer;
     // A slow connection that's still delivering chunks should keep its progress.
     const reset=()=>{
@@ -8820,7 +8822,8 @@ class AssetManager {
     reset();
     try{
       // Only use force-cache on paths carrying a content hash.
-      const res=await fetch(path,{cache:retry?'reload':'force-cache',signal:controller.signal});
+      const res=await fetch(path,{cache:retry?'reload':'force-cache',signal:controller.signal,
+        priority:progress?'high':job?.optional?'low':'auto'});
       if(!res.ok)throw Error('HTTP '+res.status);
       if(!res.body?.getReader)return await res.blob();
       const reader=res.body.getReader(),chunks=[];
@@ -8835,7 +8838,7 @@ class AssetManager {
         else this.textureBytes+=value.byteLength;
       }
       return new Blob(chunks,{type:res.headers.get('content-type')||''});
-    }finally{clearTimeout(timer)}
+    }finally{clearTimeout(timer);if(job)job.stop=null}
   }
 
   async loadBattleData(info){
@@ -8861,79 +8864,109 @@ class AssetManager {
     return this.configTask;
   }
 
-  async downloadPack(pack){
+  async downloadPack(pack,job){
     const read=async retry=>{
-      const blob=await this.downloadBlob(pack.file,retry?24000:12000,retry);
+      const blob=await this.downloadBlob(pack.file,retry?24000:12000,retry,null,job);
       if(blob.size!==pack.size)throw Error('incomplete pack');
       return blob;
     };
     try{return await read(false)}
-    catch{
+    catch(err){
+      if(job.cancelled)throw err;
       // Retry the shared request once before falling back to dozens of originals.
       this.retrying.add(pack.file);
       try{return await read(true)}finally{this.retrying.delete(pack.file)}
     }
   }
 
-  async imageBytes(path){
+  async imageBytes(path,job){
     const entry=this.packed?.get(path);
     if(entry){
       const {pack,start,length}=entry;
       if(!pack.task){
-        pack.task=this.downloadPack(pack).finally(()=>{pack.task=null});
+        const transfer=pack.transfer={optional:path.startsWith('assets/impact/')};
+        pack.task=this.downloadPack(pack,transfer).finally(()=>{
+          if(pack.transfer===transfer)pack.task=pack.transfer=null;
+        });
       }
       const blob=await pack.task;
       return blob.slice(start,start+length,path.endsWith('.png')?'image/png':'image/webp');
     }
     const hash=this.sheets?.[path];
-    if(hash)return this.downloadBlob(path+'?content='+hash,18000);
+    if(hash)return this.downloadBlob(path+'?content='+hash,18000,false,null,job);
     return null;
   }
 
-  readImage(src,timeout) {
+  readImage(src,timeout,job) {
     return new Promise(resolve=>{
       const img=new Image();
       img.decoding='async';
       const finish=value=>{
+        if(job)job.stop=null;
         clearTimeout(timer);
         img.onload=img.onerror=null;
         if(!value)img.removeAttribute('src');
         resolve(value);
       };
       const timer=setTimeout(()=>finish(null),timeout);
+      if(job)job.stop=()=>finish(null);
       img.onload=()=>finish(img);
       img.onerror=()=>finish(null);
       img.src=src;
     });
   }
 
-  loadImage(relPath, reportError = true) {
+  cancelObsolete(wanted){
+    // Never abort a shared pack on behalf of a single sprite.
+    for(const [path,job] of this.transfers){
+      if(wanted.has(path))continue;
+      const pack=this.packed?.get(path)?.pack;
+      if(pack?.transfer&&!Object.keys(pack.entries).some(p=>wanted.has(p))){
+        pack.transfer.cancelled=true;
+        pack.transfer.stop?.();
+        pack.task=pack.transfer=null;
+      }
+      job.cancelled=true;
+      this.imageTasks.delete(path);
+      this.transfers.delete(path);
+      this.retrying.delete(path);
+      job.stop?.();
+    }
+  }
+
+  loadImage(relPath, reportError = true, managed = false) {
     if (!relPath) return Promise.resolve(null);
     if (this.images.has(relPath)) return Promise.resolve(this.images.get(relPath));
     if (this.imageTasks.has(relPath)) return this.imageTasks.get(relPath);
+    const job={};
+    if(managed)this.transfers.set(relPath,job);
     const task = (async()=>{
       let img=null;
       const packed=this.packed?.has(relPath)||this.sheets?.[relPath];
       if(packed){
         let url;
         try{
-          url=URL.createObjectURL(await this.imageBytes(relPath));
-          img=await this.readImage(url,12000);
+          const bytes=await this.imageBytes(relPath,job);
+          if(job.cancelled)return null;
+          url=URL.createObjectURL(bytes);
+          img=await this.readImage(url,12000,job);
         }catch{
           // A stale proxy, incomplete pack or unsupported blob URL can use the original.
         }finally{if(url)URL.revokeObjectURL(url)}
       }
+      if(job.cancelled)return null;
       if(!img){
         const src=relPath.startsWith('assets/madara/sheet')?relPath+'?v=range20':relPath;
         if(packed)this.retrying.add(relPath);
-        img=await this.readImage(src,this.sheets?.[relPath]?35000:12000);
-        if(!img&&!this.isFileProtocol&&!packed){
+        img=await this.readImage(src,this.sheets?.[relPath]?35000:12000,job);
+        if(!job.cancelled&&!img&&!this.isFileProtocol&&!packed){
           this.retrying.add(relPath);
           const retry=new URL(src,document.baseURI);
           retry.searchParams.set('retry',String(Date.now()));
-          img=await this.readImage(retry.href,18000);
+          img=await this.readImage(retry.href,18000,job);
         }
       }
+      if(job.cancelled)return null;
       const msg='图像加载失败: '+relPath;
       if(img){
         this.images.set(relPath,img);
@@ -8945,7 +8978,10 @@ class AssetManager {
         if(reportError&&this.onError)this.onError(msg);
       }
       return img;
-    })().finally(()=>{this.imageTasks.delete(relPath);this.retrying.delete(relPath)});
+    })().finally(()=>{
+      if(this.imageTasks.get(relPath)!==task)return;
+      this.imageTasks.delete(relPath);this.retrying.delete(relPath);this.transfers.delete(relPath);
+    });
     this.imageTasks.set(relPath,task);
     return task;
   }
@@ -9062,7 +9098,7 @@ class AssetManager {
   }
 
   async requireImages(paths, progress = () => {}) {
-    const images = await Promise.all(paths.map(p => this.loadImage(p, false).then(img=>{
+    const images = await Promise.all(paths.map(p => this.loadImage(p, false, true).then(img=>{
       if(img)progress();
       return img;
     })));
@@ -9080,7 +9116,7 @@ class AssetManager {
       characters: rosterData.characters.filter(c => plan.ids.includes(c.id)),
       stages: rosterData.stages.filter(s => s.id === plan.stage)
     } : rosterData;
-    const task = this.preloadRoster(roster, onProgress).then(report => {
+    const task = this.preloadRoster(roster, onProgress, plan, key).then(report => {
       if (this.battleTask === task) this.battleReport = report;
       return report;
     }).catch(err => {
@@ -9090,22 +9126,23 @@ class AssetManager {
     return this.battleTask = task;
   }
 
-  async preloadRoster(rosterData, onProgress = null) {
-    if(this.prepareData)await this.prepareData();
-    // Optional cinematic rigs never block combat. The 1.3 renderer also has a canvas fallback.
-    if(rosterData.characters.some(c=>c.id==='wanderer_obito') && !this.spineTask){
-      this.spineTask=Promise.all([
-        loadComponent('vendor/spine-canvas.js',()=>!!window.spine,'动画组件'),
-        loadComponent('vendor/wo_spine_data.js',()=>!!window.__WO_SPINE_DATA__,'奥义动画')
-      ]).then(()=>{this.woSpine=new WoSpineCinemaManager();this.woSpine.ensureLoaded()})
-        .catch(()=>{this.spineTask=null});
+  async preloadRoster(rosterData, onProgress = null, plan=null, key=this.battleKey) {
+    // Download the stage and common sheets alongside the JSON, including on the first visit.
+    if(plan && !this.atlases.size && !this.packed && this.sheets){
+      for(const path of Object.keys(this.sheets))void this.loadImage(path,false,true);
+      for(const stage of rosterData.stages)for(const path of Object.values(stage.layers||{}))
+        if(path)void this.loadImage(path,false,true);
     }
+    if(this.prepareData)await this.prepareData();
+    if(key!==this.battleKey)return;
+    const ids=new Set(rosterData.characters.map(c=>c.id));
+    const owners={vfx_ts:'taka_sasuke',vfx_wm:'white_mask',vfx_tb:'edo_tobirama'};
     const atlasTasks = [
-      ...rosterData.characters.flatMap(c=>Object.entries(c.toyAtlases||{})),
+      ...rosterData.characters.map((c) => [c.id, c.atlasJson]),
       ['shared', rosterData.sharedUi.sharedAtlas],
       ...(rosterData.sharedUi.extraAtlas ? [['extra', rosterData.sharedUi.extraAtlas]] : []),
-      ...Object.entries(rosterData.sharedUi.unityVfxAtlases || {}),
-      ...rosterData.characters.map((c) => [c.id, c.atlasJson]),
+      ...rosterData.characters.flatMap(c=>Object.entries(c.toyAtlases||{})),
+      ...Object.entries(rosterData.sharedUi.unityVfxAtlases || {}).filter(([id])=>!owners[id]||ids.has(owners[id])),
     ];
 
     const imgSet = new Set();
@@ -9146,10 +9183,14 @@ class AssetManager {
     this.impactSounds = new Set(['hitLight','hitHeavy','hitSlash','finisher','cut','spark','water']
       .map(key => sounds[key]).filter(Boolean));
     Object.values(rosterData.sharedUi.sfx || {}).forEach((a) => a && audioSet.add(a));
+    const detail=new Set();
     for (const clip of Object.values(rosterData.sharedUi.impacts || {})) {
-      for (const frame of clip.frames) imgSet.add(frame.path);
+      for (const frame of clip.frames) (plan?detail:imgSet).add(frame.path);
     }
-    Object.values(rosterData.sharedUi.fxTextures || {}).forEach((p) => p && imgSet.add(p));
+    for(const [name,path] of Object.entries(rosterData.sharedUi.fxTextures||{})){
+      if(plan?.water===false && name.startsWith('waterspout'))continue;
+      if(path)imgSet.add(path);
+    }
 
     // Characters (+ all authentic HD Finisher Artworks, Easter Eggs & voices)
     for (const ch of rosterData.characters || []) {
@@ -9171,6 +9212,8 @@ class AssetManager {
     }
 
     const plans = await Promise.all(atlasTasks.map(([id, p]) => this.atlasPlan(id, p)));
+    if(key!==this.battleKey)return;
+    this.cancelObsolete(new Set([...imgSet,...plans.flatMap(p=>p.sheets)]));
     // Audio registration creates HTMLAudioElements, it doesn't wait for a download.
     const total = plans.reduce((n, plan) => n + plan.sheets.length, 0) + imgSet.size;
     let done = 0;
@@ -9185,6 +9228,19 @@ class AssetManager {
       this.requireImages([...imgSet], bump),
     ]);
     await Promise.all([...audioSet].map((p) => this.preloadAudio(p)));
+    if(key!==this.battleKey)return;
+    // The optional cinematic has a canvas fallback. Keep it off the opening transfer.
+    if(ids.has('wanderer_obito') && !this.spineTask && typeof loadComponent==='function'){
+      this.spineTask=Promise.all([
+        loadComponent('vendor/spine-canvas.js',()=>!!window.spine,'动画组件'),
+        loadComponent('vendor/wo_spine_data.js',()=>!!window.__WO_SPINE_DATA__,'奥义动画')
+      ]).then(()=>{this.woSpine=new WoSpineCinemaManager();this.woSpine.ensureLoaded()})
+        .catch(()=>{this.spineTask=null});
+    }
+    // The shared hit spark is always ready. Stream its detailed variants after the opening.
+    if(detail.size){
+      this.detailTask=Promise.all([...detail].map(path=>this.loadImage(path,false)));
+    }
 
     return {
       atlasesLoaded: this.atlases.size,
@@ -11703,7 +11759,7 @@ const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
-const DUEL_RULES = 'hk37';
+const DUEL_RULES = 'hk38';
 class OnlineDuel {
   constructor(game) {
     this.game = game;
@@ -11764,7 +11820,7 @@ class OnlineDuel {
       const url = new URL(location.href);
       url.search='';
       const route=$('netRoute').value;
-      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk37');
+      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk38');
       url.hash=(route==='relay'?'room':route)+'='+$('netCode').value;
       try {
         await navigator.clipboard.writeText(url.href);
@@ -13074,12 +13130,14 @@ class UIManager {
     const key = JSON.stringify(plan);
     const ticket = this.loadTicket = {};
     const start = $('btnStartDuel');
+    if(this.queuedStart)this.drawPreview();
     if (this.assets.battleKey === key && this.assets.battleReport) {
       if(!this.game.online.locked)start.disabled=false;
       this._updateStartLabel(this.game);
+      this.finishPreview();
       return true;
     }
-    if(!background)start.disabled = true;
+    if(!background)start.disabled = !!this.game.online.locked;
     // Repeated pick updates can share an in-flight load and its progress.
     const progress=this.assets.battleKey===key && this.assets.battleTask && this.loadProgress ||
       {done:0,total:0,last:performance.now(),bytes:0};
@@ -13104,7 +13162,16 @@ class UIManager {
       }else{
         label='贴图 '+Math.floor(done/total*100)+'% · 余 '+(total-done)+' 张';
       }
-      if(this.game.screen==='select' && start.textContent!==label)start.textContent=label;
+      if(this.game.screen==='select'&&!this.game.online.locked){
+        const action=this.game.online.connected?'准备':'开战';
+        const pct=total?done/total:config?config.loaded/config.total:0;
+        start.textContent=action+' · '+(total?'贴图':'配置')+Math.min(99,Math.floor(pct*100))+'%';
+        start.title=label;
+        if(this.queuedStart){
+          $('previewStatus').textContent=label;
+          $('previewProgress').value=pct;
+        }
+      }
       if(this.game.screen==='title'){
         const status=$('loadingStatus');
         if(background)label='预载 · '+label;
@@ -13125,11 +13192,13 @@ class UIManager {
       },plan);
       if (this.loadTicket !== ticket) return false;
       this.setLoadingProgress(1, 1);
+      this.finishPreview();
       // A remote pick or map change may finish loading after both ready packets.
       if (this.game.online.connected && this.game.screen === 'select') this.game.online.begin();
       return true;
     } catch (err) {
       if (this.loadTicket !== ticket) return false;
+      this.closePreview();
       if(background){
         $('loadingStatus').textContent='预载暂停 · 选模式重试';
         return false;
@@ -13186,6 +13255,7 @@ class UIManager {
   }
 
   showScreen(screen, game) {
+    this.closePreview();
     if(game.touchLayout?.draft)game.touchLayout.finish(false);
     if(!$('arenaPanel').hidden)game.arena?.close();
     $('moveBook').classList.add('hidden');
@@ -13270,6 +13340,7 @@ class UIManager {
 
   _updateStartLabel(game) {
     const start = $('btnStartDuel');
+    start.title='';
     if (!this.assets.battleReport) {
       start.textContent = this.assets.battleTask ? '加载中…' : '重试加载';
       return;
@@ -13277,6 +13348,40 @@ class UIManager {
     start.textContent = game.online?.connected
       ? (game.online.locked ? '等待开战…' : '准备就绪')
       : (game.mode === 'training' ? '开始演练' : '开战');
+  }
+
+  drawPreview(){
+    const g=this.game, three=g.mode==='ranked'||g.mode.startsWith('3v3');
+    const map=this.rosterData.stages.find(s=>s.id===g.stageId);
+    $('previewMap').textContent=(three?'3v3':'1v1')+'  ·  '+map.name;
+    const teams=[g.selection.p1Squad,g.pendingRanked?.squad||g.selection.p2Squad];
+    teams.forEach((team,i)=>{
+      const row=$(i?'previewP2':'previewP1');
+      const cards=team.slice(0,three?3:1).map(id=>{
+        const hero=this.rosterData.characters.find(c=>c.id===id);
+        const card=document.createElement('figure'),img=new Image(),caption=document.createElement('figcaption');
+        img.src=hero.portrait;img.alt='';
+        caption.textContent=hero.name;
+        card.append(img,caption);
+        return card;
+      });
+      row.replaceChildren(...cards);
+    });
+    $('previewHint').textContent=g.online.connected?'加载后自动准备':'加载后自动开战';
+  }
+
+  closePreview(){
+    if(!this.queuedStart)return;
+    this.queuedStart=false;
+    $('matchPreview').hidden=true;
+    $('selectScreen').inert=false;
+  }
+
+  finishPreview(){
+    if(!this.queuedStart||this.game.screen!=='select')return;
+    this.closePreview();
+    if(this.game.online.connected)this.game.online.ready();
+    else this.game.startMatch();
   }
 
   async restartOffline() {
@@ -13296,10 +13401,23 @@ class UIManager {
       this.game.setAiDifficulty(Number(e.target.value));
     });
     $('btnSelectBack')?.addEventListener('click', () => this.game.goTitle());
+    $('previewBack').onclick=()=>{this.closePreview();$('btnStartDuel').focus({preventScroll:true})};
+    $('matchPreview').onkeydown=e=>{if(e.key==='Escape')$('previewBack').click()};
     $('btnStartDuel')?.addEventListener('click', () => {
-      if (!this.assets.battleReport) return this.prepareBattle();
+      if(this.queuedStart||this.game.online.locked)return;
+      if(this.battleError)return this.prepareBattle();
+      const random=this.game.features?.flags&&!this.game.online.connected;
+      if(random&&this.game.features.draw(crypto.getRandomValues(new Uint32Array(1))[0])){
+        this._renderSelectScreen(this.game);
+      }
+      if (!this.assets.battleReport||this.assets.battleKey!==JSON.stringify(this.game.battlePlan())) {
+        this.queuedStart=true;
+        $('matchPreview').hidden=false;
+        $('selectScreen').inert=true;
+        $('previewBack').focus({preventScroll:true});
+        return this.prepareBattle();
+      }
       if (this.game.online.connected) this.game.online.ready();
-      else if(this.game.features?.flags)this.restartOffline();
       else this.game.startMatch();
     });
   }
@@ -24751,7 +24869,12 @@ class GameController {
     const count = mode === 'ranked' || mode.startsWith('3v3') ? 3 : 1;
     const ids = [...new Set([this.selection.p1Squad, opponent?.squad || this.selection.p2Squad]
       .flatMap(team => team.slice(0, count)))].sort();
-    return { ids, stage: this.stageId };
+    const water = mode==='training' || ['p1','p2'].some(side=>{
+      const ranked=side==='p2'&&opponent;
+      return (ranked?opponent.squad:this.selection[side+'Squad']).slice(0,count)
+        .some((id,i)=>(ranked?opponent.scrolls[i]:this.scrollFor(side,id))==='水龙卷');
+    });
+    return { ids, stage: this.stageId, water };
   }
 
   normalizeSelection() {
@@ -25663,6 +25786,9 @@ async function boot() {
     const animTimelines={};
     const canvas = document.getElementById('gameCanvas');
     const assets = new AssetManager(defaultSettings.audio);
+    if(!assets.isFileProtocol && window.fetch && window.AbortController && URL.createObjectURL){
+      assets.sheets=Object.fromEntries(battleData.opening);
+    }
     const input = new InputManager(defaultSettings.keybinds);
     input.attach();
 
@@ -25734,7 +25860,7 @@ async function boot() {
         if(game.screen!=='title'||ui.loadTicket||assets.battleTask||game.pendingRanked||
           game.online.lan||document.hidden||navigator.connection?.saveData)return;
         void ui.prepareBattle('1v1_ai',true);
-      },350);
+      },80);
       if(document.getElementById('bootNotice')){
         window.addEventListener('lobby-visible',warm,{once:true});
       }else warm();
