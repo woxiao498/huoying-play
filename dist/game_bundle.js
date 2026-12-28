@@ -11759,13 +11759,14 @@ const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
-const DUEL_RULES = 'hk38';
+const DUEL_RULES = 'hk39';
 class OnlineDuel {
   constructor(game) {
     this.game = game;
     this.dialog = $('netDialog');
     this.endpoint=(location.protocol==='file:' && window.__TEST_RELAY__) || DUEL_RELAY;
     this.hkEndpoint=location.protocol==='file:' ? null : HK_RELAY;
+    this.relaySamples=new Map();
     $('netRoute').querySelector?.('[value="hk"]')?.toggleAttribute('disabled',!this.hkEndpoint);
     this.lan = false;
     $('netRoute').value='auto';
@@ -11820,7 +11821,7 @@ class OnlineDuel {
       const url = new URL(location.href);
       url.search='';
       const route=$('netRoute').value;
-      if(['lan','auto','hk'].includes(route))url.searchParams.set('v','hk38');
+      if(['lan','auto','hk'].includes(route))url.searchParams.set('v',DUEL_RULES);
       url.hash=(route==='relay'?'room':route)+'='+$('netCode').value;
       try {
         await navigator.clipboard.writeText(url.href);
@@ -11881,6 +11882,8 @@ class OnlineDuel {
   closeP2P() {
     this.p2pGen=(this.p2pGen||0)+1;
     clearTimeout(this.p2pTimer);
+    clearTimeout(this.directRetryTimer);
+    clearTimeout(this.disconnectTimer);
     this.p2pTimer=null;
     this.p2pActive=false;
     this.p2pTrying=false;
@@ -11897,9 +11900,14 @@ class OnlineDuel {
       try { pc.close(); } catch {}
     }
   }
-  startP2P(wsSend) {
+  startP2P(wsSend, retry=false) {
     if (typeof RTCPeerConnection!=='function') return;
     this.closeP2P();
+    this.directRetry=retry;
+    // The relay carries game traffic throughout negotiation. Only the host
+    // starts a second exchange, on the same ordered signaling connection.
+    if(retry && !this.guest) wsSend(['sig','retry',1]);
+    const signal=(kind,data)=>wsSend(['sig',retry?'retry-'+kind:kind,data]);
     const gen=++this.p2pGen;
     this.p2pTrying=true;
     if (this.game.screen==='select') this.label();
@@ -11916,6 +11924,13 @@ class OnlineDuel {
       if (!active()) return;
       const wasActive=this.p2pActive;
       this.closeP2P();
+      if(!retry && !this.guest && this.canSig){
+        const conn=this.conn, closedGen=this.p2pGen;
+        this.directRetryTimer=setTimeout(()=>{
+          if (this.p2pGen===closedGen && this.connected && this.conn===conn &&
+              conn?.open && !this.recovering && this.canSig) this.startP2P(wsSend,true);
+        },2000);
+      }
       if (this.game.screen==='select') this.label();
       if (wasActive && !this.guest && this.game.screen==='battle' && !this.recovering && !this.game.match.matchOver) {
         this._sendStepBatch(Math.max(0,this.frame-12),true);
@@ -11952,31 +11967,49 @@ class OnlineDuel {
       };
     };
     pc.onicecandidate=e=>{
-      if (active() && e.candidate) wsSend(['sig','ice',e.candidate.toJSON()]);
+      if (active() && e.candidate) signal('ice',e.candidate.toJSON());
     };
     pc.onconnectionstatechange=()=>{
-      if (active() && (['failed','closed'].includes(pc.connectionState) || (this.p2pActive && pc.connectionState==='disconnected'))) dropP2p();
+      if (!active()) return;
+      clearTimeout(this.disconnectTimer);
+      if (['failed','closed'].includes(pc.connectionState)) return dropP2p();
+      if (this.p2pActive && pc.connectionState==='disconnected') {
+        this.disconnectTimer=setTimeout(()=>{
+          if (active() && pc.connectionState==='disconnected') dropP2p();
+        },450);
+      }
     };
     pc.oniceconnectionstatechange=()=>{
       if (active() && pc.iceConnectionState==='failed') dropP2p();
     };
     this.p2pTimer=setTimeout(()=>{
       if (active() && !this.p2pActive) dropP2p();
-    },6000);
+    },10000);
     if (!this.guest) {
       try { bindDc(pc.createDataChannel('duel-udp',{ ordered:false, maxRetransmits:0 })); }
       catch { return dropP2p(); }
       Promise.resolve().then(()=>pc.createOffer())
         .then(offer=>active()?pc.setLocalDescription(offer):null)
-        .then(()=>{ if (active() && pc.localDescription) wsSend(['sig','offer',pc.localDescription.toJSON()]); })
+        .then(()=>{ if (active() && pc.localDescription) signal('offer',pc.localDescription.toJSON()); })
         .catch(dropP2p);
     } else {
       pc.ondatachannel=e=>{ if (active()) bindDc(e.channel); };
     }
   }
   handleSig(kind,payload,wsSend) {
+    if (!this.canSig || !this.connected || this.recovering || !payload || typeof kind!=='string') return;
+    if (kind==='retry') {
+      if (this.guest && payload===1 && !this.directRetry && this.conn?.open) {
+        if (this.p2pActive) this.dropP2p();
+        this.startP2P(wsSend,true);
+      }
+      return;
+    }
+    // Ignore late answers and candidates belonging to a closed attempt.
+    if (kind.startsWith('retry-')!==!!this.directRetry) return;
+    if (this.directRetry) kind=kind.slice(6);
     const pc=this.p2pPc, gen=this.p2pGen;
-    if (!pc || !this.canSig || !payload) return;
+    if (!pc) return;
     const active=()=>this.p2pGen===gen && this.p2pPc===pc && this.connected;
     const flushIce=async ()=>{
       while (active() && pc.remoteDescription && this.pendingIce.length) {
@@ -11988,12 +12021,12 @@ class OnlineDuel {
         .then(()=>flushIce())
         .then(()=>active()?pc.createAnswer():null)
         .then(ans=>ans && active()?pc.setLocalDescription(ans):null)
-        .then(()=>{ if (active() && pc.localDescription) wsSend(['sig','answer',pc.localDescription.toJSON()]); })
-        .catch(()=>{ if (active()) this.closeP2P(); });
+        .then(()=>{ if (active() && pc.localDescription) wsSend(['sig',this.directRetry?'retry-answer':'answer',pc.localDescription.toJSON()]); })
+        .catch(()=>{ if (active()) this.dropP2p(); });
     } else if (kind==='answer' && !this.guest) {
       pc.setRemoteDescription(payload)
         .then(()=>flushIce())
-        .catch(()=>{ if (active()) this.closeP2P(); });
+        .catch(()=>{ if (active()) this.dropP2p(); });
     } else if (kind==='ice') {
       if (pc.remoteDescription) pc.addIceCandidate(payload).catch(()=>{});
       else if (this.pendingIce.length<64) this.pendingIce.push(payload);
@@ -12073,13 +12106,25 @@ class OnlineDuel {
     const n=Number(code);
     return n>=50000000 ? null : n>=30000000 ? this.hkEndpoint : this.endpoint;
   }
+  // Keep only recent in-battle measurements on this page. A new room can
+  // have a different opponent, so a slow route is never excluded outright.
+  _recordRelay(ep,ms) {
+    const list=this.relaySamples.get(ep) || [];
+    list.push({at:Date.now(),ms});
+    this.relaySamples.set(ep,list.slice(-7));
+  }
+  _relayMedian(ep) {
+    const values=(this.relaySamples.get(ep)||[]).filter(s=>Date.now()-s.at<300000)
+      .map(s=>s.ms).sort((a,b)=>a-b);
+    return values.length<3 ? null : values[Math.floor(values.length/2)];
+  }
   connectRelay(mode,code,endpoint,smart=false,onlyHK=false) {
     const host=!!mode;
     const key=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
     const candidates=new Set();
     const cancelRace=()=>{
       clearTimeout(peer.raceTimer);
-      clearTimeout(peer.backupTimer);
+      clearTimeout(peer.choiceTimer);
       for(const ws of candidates)ws.close();
       candidates.clear();
     };
@@ -12205,27 +12250,15 @@ class OnlineDuel {
         cancelRace();
         peer.retry=setTimeout(race,Math.min(5000,800*++retries));
       };
+      let waiting=null;
       const launch=(ep,start,count)=>{
         const digits=String((Number(code)+retries)%count+start).padStart(8,'0');
         let ws;
         try { ws=new WebSocket(ep+'/v3/'+roomId(digits)+'/host'); } catch { return; }
         candidates.add(ws);
         const active=()=>this.peer===peer && candidates.has(ws);
-        ws.onopen=()=>{if(active())ws.send(JSON.stringify(['hello',key,false,'p2p']))};
-        ws.onclose=()=>{
-          if(!active())return;
-          candidates.delete(ws);
-          if(!candidates.size){
-            if(onlyHK)return retries ? fail(explain()) : retry();
-            if(peer.backupTimer)return backups();
-            retry();
-          }
-        };
-        ws.onmessage=event=>{
-          if(!active())return;
-          let reply;
-          try{reply=JSON.parse(event.data)}catch{}
-          if(reply?.[0]!=='created'){ws.close();return}
+        const choose=()=>{
+          if(!active() || ws.readyState>1)return;
           candidates.delete(ws);
           cancelRace();
           endpoint=ep;
@@ -12234,14 +12267,31 @@ class OnlineDuel {
           this.last=Date.now();
           dial(ws);
         };
-      };
-      const backups=()=>{
-        clearTimeout(peer.backupTimer);
-        peer.backupTimer=null;
-        if(this.peer!==peer || created)return;
-        $('netStatus').textContent='正在尝试备用线路…';
-        launch(this.endpoint,0,30000000);
-        if(!candidates.size)fail('浏览器无法启动 WebSocket，请用系统浏览器打开。');
+        ws.onopen=()=>{if(active())ws.send(JSON.stringify(['hello',key,false,'p2p']))};
+        ws.onclose=()=>{
+          if(!active())return;
+          candidates.delete(ws);
+          if(waiting===choose){
+            clearTimeout(peer.choiceTimer);
+            waiting=null;
+          }else if(waiting)return waiting();
+          if(!candidates.size){
+            if(onlyHK)return retries ? fail(explain()) : retry();
+            retry();
+          }
+        };
+        ws.onmessage=event=>{
+          if(!active())return;
+          let reply;
+          try{reply=JSON.parse(event.data)}catch{}
+          if(reply?.[0]!=='created'){ws.close();return}
+          const recent=this._relayMedian(ep);
+          const other=this._relayMedian(ep===this.hkEndpoint?this.endpoint:this.hkEndpoint);
+          if(!waiting && candidates.size>1 && recent>=250 && (other==null || other+80<recent)){
+            waiting=choose;
+            peer.choiceTimer=setTimeout(choose,450);
+          }else choose();
+        };
       };
       // A second HK-only handshake shares the original 12 s budget. Use a
       // fresh, still unpublished code if the first acknowledgement was lost.
@@ -12251,12 +12301,13 @@ class OnlineDuel {
         peer.raceTimer=setTimeout(retries?()=>fail(explain()):retry,retries?remaining:5000);
       }else peer.raceTimer=setTimeout(retry,30000);
       if(this.hkEndpoint){
-        $('netStatus').textContent=retries?'正在重新连接中国香港…':'正在连接中国香港…';
+        if(onlyHK)$('netStatus').textContent=retries?'正在重新连接中国香港…':'正在连接中国香港…';
         launch(this.hkEndpoint,30000000,20000000);
-        if(onlyHK){if(!candidates.size)fail(explain());return}
-        if(candidates.size){peer.backupTimer=setTimeout(backups,800);return}
       }
-      backups();
+      // Neither relay gets a head start. Close the losing room before
+      // exposing the code. Manual HK and reconnects stay pinned.
+      if(!onlyHK)launch(this.endpoint,0,30000000);
+      if(!candidates.size)fail(explain());
     };
     this.last=Date.now();
     this.watch=setInterval(()=>{
@@ -12681,9 +12732,8 @@ class OnlineDuel {
       this.enqueuedFrame = cur.frame;
       this.enqueuedPair = pair;
       if (cur.ack > this.ack) this.ack = cur.ack;
-      while (this.pending.length && this.pending[0].seq <= this.ack) this.pending.shift();
       while (this.keyHistory.length && this.keyHistory[0][0] <= this.ack) this.keyHistory.shift();
-      this.stepQueue.push({ frame: cur.frame, pair, digest: cur.digest });
+      this.stepQueue.push({ frame: cur.frame, ack: cur.ack, pair, digest: cur.digest });
       const nextNum = this.enqueuedFrame + 1;
       cur = this.futureSteps.get(nextNum) || null;
       if (cur) this.futureSteps.delete(nextNum);
@@ -12695,6 +12745,18 @@ class OnlineDuel {
     this.frame = item.frame;
     this.lastPair = item.pair;
     g._fixedStep(WORLD.FIXED_DT, item.pair.map(unpackInput));
+    // Receiving a batch is not displaying it. Retire each prediction only
+    // when its input is actually on screen. A walk keeps its original time
+    // anchor so each confirmed step replaces one predicted step.
+    while (this.pending.length && this.pending[0].seq <= item.ack) {
+      const sample=this.pending[0], mask=sample.packet[0];
+      if (mask && !(mask & ~15) && mask===item.pair[1][0] &&
+          !(this.pending[1]?.seq <= item.ack)) {
+        sample.frame ??= item.frame;
+        break;
+      }
+      this.pending.shift();
+    }
     if (item.digest && item.digest !== battleDigest(g)) {
       this.lastDesync={matchGen:this.matchGen,frame:this.frame,round:g.match.round,
         expected:item.digest,actual:battleDigest(g),inputs:item.pair};
@@ -12742,7 +12804,7 @@ class OnlineDuel {
     this.guestAccum = Math.min((this.guestAccum || 0) + dt, WORLD.FIXED_DT * 4);
     // Leave catch-up capacity at 30 and 20 Hz, without skipping simulation steps.
     const cadence = Math.round(dt / WORLD.FIXED_DT);
-    const maxBurst = Math.min(5, Math.max(cadence+1, q.length > 12 ? 4 : q.length > 5 ? 3 : 2));
+    const maxBurst = Math.min(5, Math.max(cadence+1, q.length > 12 ? 4 : 2));
     let ran = 0;
     while (q.length && ran < maxBurst && (ran === 0 || this.guestAccum >= WORLD.FIXED_DT || q.length >= 2)) {
       if (this.guestAccum >= WORLD.FIXED_DT) this.guestAccum -= WORLD.FIXED_DT;
@@ -12802,6 +12864,9 @@ class OnlineDuel {
       if (a === 0) return;
       const rtt = Math.max(0, Math.round(performance.now()-a));
       this.lastRtt=rtt;
+      if (!fromP2p && b==='relay' && this.peer?.socket && g.screen==='battle' &&
+          !this.p2pActive && !this.recovering && !globalThis.document?.hidden && rtt<4500)
+        this._recordRelay(this.peer.hk?this.hkEndpoint:this.endpoint,rtt);
       const tag = this.lan?'局域网':(fromP2p || b === 'p2p') ? 'P2P直连' : this.peer?.hk ? '香港中继' : '中继';
       this.status((this.guest?'2P':'1P')+' · '+tag+' · '+rtt+' ms',rtt>120);
       return;
@@ -12968,6 +13033,11 @@ class OnlineDuel {
       this.lastHeld=now;
       const ev = this.events.splice(0);
       const seq = ++this.seq;
+      // Keepalives and duplicate display samples are not new commands.
+      if (held!==this.previous || ev.length) {
+        this.pending.push({seq,packet,time:now});
+        if (this.pending.length>32) this.pending.shift();
+      }
       this.previous=held;
       const stamp=Math.round(now*60/1000);
       this.keyHistory.push([seq, held, ev, stamp]);
@@ -12998,10 +13068,6 @@ class OnlineDuel {
       }
       try { this.dc.send(JSON.stringify(['kb', this.matchGen, this.keyHistory.slice(-6)])); } catch {}
     }
-    if (this.seq>this.ack) {
-      this.pending.push({seq:this.seq,packet,time:now});
-      if (this.pending.length>8) this.pending.shift();
-    }
   }
   preview() {
     const w=this.game.world;
@@ -13012,19 +13078,36 @@ class OnlineDuel {
     // Effect event handlers can capture live fighter references. Avoid
     // executing those callbacks speculatively, even on a cloned effect.
     if (w.effects.length || w.hitboxes.length || w.battleTimeStop) return w;
+    const now=performance.now(), tickMs=1000*WORLD.FIXED_DT;
+    const inputs=[];
+    let hasAction=false;
+    for (let i=0; i<this.pending.length; i++) {
+      const {packet,time,frame}=this.pending[i], next=this.pending[i+1];
+      if (frame==null && now-time>1500) continue;
+      // A long walk can fill the entire lead. Still display the first
+      // attack on that walk immediately, without guessing its follow-ups.
+      const action=!!(packet[1] & ~15);
+      if (inputs.length>=6) {
+        if (hasAction) break;
+        if (action) { inputs.push(packet); break; }
+        continue;
+      }
+      const used=frame==null ? 0 : this.frame-frame+1;
+      const elapsed=next ? Math.max(1,Math.round((next.time-time)/tickMs))
+        : 1+Math.floor((now-time)/tickMs+1e-6);
+      if (!hasAction && !packet[0] && !packet[1] && !packet[4]) continue;
+      hasAction ||= action;
+      const hold=[packet[0],0,0,0,0,null];
+      for(let t=used;t<elapsed && inputs.length<6;t++) inputs.push(t===0?packet:hold);
+    }
+    if (!inputs.length) return w;
     const sim=cloneBattle(w);
     sim.rng=createRng(w.rng.state());
     sim.playSfxCb=()=>{};
     sim.onDeathCb=null;
-    const idle=unpackInput([this.lastPair[0][0],0,0,0,0,null]);
-    const now=performance.now();
-    let lastTime=-Infinity;
-    for (const sample of this.pending) {
-      if (now-sample.time>100) continue;
-      if (sample.time-lastTime<14 && !sample.packet[1] && !sample.packet[4]) continue;
-      lastTime=sample.time;
-      sim.step(WORLD.FIXED_DT,{p1:idle,p2:unpackInput(sample.packet)});
-    }
+    const idle=unpackInput([0,0,0,0,0,null]);
+    for (const packet of inputs) sim.step(WORLD.FIXED_DT,{p1:idle,p2:unpackInput(packet)});
+    sim.characters[0]=w.characters[0];
     // Replaying pending input must not advance camera easing a second time.
     sim.camera=w.camera;
     return sim;
@@ -13044,10 +13127,11 @@ class OnlineDuel {
     ++this.frame;
     const digest=this.frame%60===0 || g.match.matchOver ? battleDigest(g) : null;
     const delta=same && !g.match.matchOver;
-    const msg=['step',this.frame,this.ack,delta?null:pair[0],delta?null:pair[1],digest];
+    // A burst may contain several presses scheduled for later ticks.
+    const msg=['step',this.frame,this.usedSeq,delta?null:pair[0],delta?null:pair[1],digest];
     this.history.push(msg);
     if (this.history.length>300) this.history.shift();
-    this.fullHistory.push({ frame: this.frame, ack: this.ack, pair, digest, msg });
+    this.fullHistory.push({ frame: this.frame, ack: this.usedSeq, pair, digest, msg });
     if (this.fullHistory.length>300) this.fullHistory.shift();
     // No following UDP batch can make up for a lost final frame.
     if (g.match.matchOver) return this.conn.send(msg);
