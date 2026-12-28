@@ -11759,7 +11759,7 @@ const P2P_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
-const DUEL_RULES = 'hk39';
+const DUEL_RULES = 'hk40';
 class OnlineDuel {
   constructor(game) {
     this.game = game;
@@ -12804,7 +12804,9 @@ class OnlineDuel {
     this.guestAccum = Math.min((this.guestAccum || 0) + dt, WORLD.FIXED_DT * 4);
     // Leave catch-up capacity at 30 and 20 Hz, without skipping simulation steps.
     const cadence = Math.round(dt / WORLD.FIXED_DT);
-    const maxBurst = Math.min(5, Math.max(cadence+1, q.length > 12 ? 4 : 2));
+    // Applying four or five fixed steps in one mobile frame is perceived as
+    // a teleport. Let the queue drain over later frames instead.
+    const maxBurst = cadence >= 2 ? 3 : 2;
     let ran = 0;
     while (q.length && ran < maxBurst && (ran === 0 || this.guestAccum >= WORLD.FIXED_DT || q.length >= 2)) {
       if (this.guestAccum >= WORLD.FIXED_DT) this.guestAccum -= WORLD.FIXED_DT;
@@ -13029,12 +13031,14 @@ class OnlineDuel {
     const packet = packInput(p), held = packet[0], now = performance.now();
     const useUdp = this.p2pActive && this.dc?.readyState === 'open';
     const keepaliveMs = useUdp ? 120 : 180;
-    if (held!==this.previous || this.events.length || (held && now-this.lastHeld>keepaliveMs)) {
+    const keepalive = held && now-this.lastHeld>keepaliveMs;
+    if (held!==this.previous || this.events.length || keepalive) {
       this.lastHeld=now;
       const ev = this.events.splice(0);
       const seq = ++this.seq;
+      const edge = held!==this.previous || ev.length>0;
       // Keepalives and duplicate display samples are not new commands.
-      if (held!==this.previous || ev.length) {
+      if (edge) {
         this.pending.push({seq,packet,time:now});
         if (this.pending.length>32) this.pending.shift();
       }
@@ -13049,6 +13053,13 @@ class OnlineDuel {
         this.reliableSeq=oldest[0];
       }
       if (useUdp) {
+        // Mobile networks can drop the unordered datagram. Send an edge on
+        // the ordered signaling stream immediately, while UDP still carries
+        // the redundant held-state window and keepalives.
+        if ((edge || keepalive) && seq>this.reliableSeq) {
+          this.conn.send(['keys',seq,held,ev,stamp]);
+          this.reliableSeq=seq;
+        }
         this.lastKeyResend=now;
         try { this.dc.send(JSON.stringify(['kb', this.matchGen, this.keyHistory.slice(-6)])); }
         catch { this._replayKeys(); }
